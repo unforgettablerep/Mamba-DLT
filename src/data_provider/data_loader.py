@@ -1,0 +1,126 @@
+"""Benchmark datasets of run.py: reading, splits, standardisation and forecast windows.
+
+The files sit under --data_dir in the layout of Time-Series-Library (scripts/download_data.sh fetches them; a file
+directly in --data_dir is found too). Splits by rows: ETT 12 / 4 / 4 months; Weather, ECL, Traffic, Exchange and
+Solar 7:1:2; PEMS 6:2:2. The validation and test splits start seq_len rows early: the look-back of their first window,
+so every step of a split is a forecast target once. Every variable is standardised with the mean and standard deviation
+of the training split, and the metrics are reported on that scale (as the S-Mamba and iTransformer benchmarks do).
+"""
+import os
+import warnings
+
+import numpy as np
+import pandas as pd
+import torch
+from sklearn.preprocessing import StandardScaler
+from torch.utils.data import DataLoader, Dataset
+
+LONG = (96, 192, 336, 720)
+SHORT = (12, 24, 48, 96)
+SPLITS = ("train", "val", "test")
+
+# name: (file under the data directory, split rule, (rows, variables) of the published file, horizons of the benchmark)
+DATASETS = {
+    "ETTh1": ("ETT-small/ETTh1.csv", "ETT_hour", (17420, 7), LONG),
+    "ETTh2": ("ETT-small/ETTh2.csv", "ETT_hour", (17420, 7), LONG),
+    "ETTm1": ("ETT-small/ETTm1.csv", "ETT_minute", (69680, 7), LONG),
+    "ETTm2": ("ETT-small/ETTm2.csv", "ETT_minute", (69680, 7), LONG),
+    "Weather": ("weather/weather.csv", "ratio_712", (52696, 21), LONG),
+    "ECL": ("electricity/electricity.csv", "ratio_712", (26304, 321), LONG),
+    "Traffic": ("traffic/traffic.csv", "ratio_712", (17544, 862), LONG),
+    "Exchange": ("exchange_rate/exchange_rate.csv", "ratio_712", (7588, 8), LONG),
+    "Solar": ("Solar/solar_AL.txt", "ratio_712", (52560, 137), LONG),
+    "PEMS03": ("PEMS/PEMS03.npz", "ratio_622", (26208, 358), SHORT),
+    "PEMS04": ("PEMS/PEMS04.npz", "ratio_622", (16992, 307), SHORT),
+    "PEMS07": ("PEMS/PEMS07.npz", "ratio_622", (28224, 883), SHORT),
+    "PEMS08": ("PEMS/PEMS08.npz", "ratio_622", (17856, 170), SHORT),
+}
+
+
+def data_file(name, data_dir):
+    rel = DATASETS[name][0]
+    for path in (os.path.join(data_dir, rel), os.path.join(data_dir, os.path.basename(rel))):
+        if os.path.exists(path):
+            return path
+    raise FileNotFoundError("{}: {} is not under {} (bash scripts/download_data.sh fetches it)".format(name, rel, data_dir))
+
+
+def read_values(path):
+    """[rows, variables] float64 of a data file: a CSV with the date first (the target OT moved last, as the loaders of
+    Time-Series-Library do), the Solar text file, or a PEMS .npz (key data; feature 0, the traffic flow)"""
+    if path.endswith(".npz"):
+        data = np.load(path, allow_pickle=False)["data"]
+        return (data[:, :, 0] if data.ndim == 3 else data).astype(np.float64)
+    if path.endswith(".txt"):
+        return pd.read_csv(path, header=None).values.astype(np.float64)
+    df = pd.read_csv(path)
+    cols = [c for c in df.columns[1:] if c != "OT"] + (["OT"] if "OT" in df.columns else [])
+    return df[cols].values.astype(np.float64)
+
+
+def split_spans(rule, n, seq_len):
+    """[(first row, end row)] of the training, validation and test splits"""
+    if rule in ("ETT_hour", "ETT_minute"):
+        month = 30 * 24 * (4 if rule == "ETT_minute" else 1)
+        ends = [12 * month, 16 * month, 20 * month]
+    elif rule == "ratio_712":
+        ends = [int(n * 0.7), n - int(n * 0.2), n]
+    elif rule == "ratio_622":
+        ends = [int(0.6 * n), int(0.8 * n), n]
+    else:
+        raise ValueError("unknown split rule {}".format(rule))
+    return [(0, ends[0]), (ends[0] - seq_len, ends[1]), (ends[1] - seq_len, ends[2])]
+
+
+def fill_missing(values, train_end):
+    """Missing values (NaN; the benchmark files have none) from earlier rows only: the last observation before them, and
+    before the first observation of a variable its mean over the training rows"""
+    missing = np.isnan(values)
+    if not missing.any():
+        return values
+    filled = pd.DataFrame(values).ffill().values
+    lead = np.isnan(filled)
+    if lead.any():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mean = np.nan_to_num(np.nanmean(values[:train_end], axis=0), nan=0.0)
+        filled = np.where(lead, mean[None, :], filled)
+    print("WARNING: {} missing values filled from earlier rows".format(int(missing.sum())))
+    return filled
+
+
+class Windows(Dataset):
+    """The forecast windows of one split: x the seq_len steps before a forecast, y its pred_len steps ([steps, variables])."""
+
+    def __init__(self, values, seq_len, pred_len):
+        self.values = values                                   # float64 [rows, variables], standardised
+        self.data = torch.from_numpy(values.astype(np.float32))
+        self.seq_len, self.pred_len = seq_len, pred_len
+
+    def __len__(self):
+        return max(0, len(self.values) - self.seq_len - self.pred_len + 1)
+
+    def __getitem__(self, i):
+        j = i + self.seq_len
+        return self.data[i:j], self.data[j:j + self.pred_len]
+
+
+def load_splits(args):
+    """{split: Windows} of args.dataset; sets args.enc_in, the number of variables"""
+    path = data_file(args.dataset, args.data_dir)
+    _, rule, shape, _ = DATASETS[args.dataset]
+    values = read_values(path)
+    if values.shape != shape:
+        print("WARNING: {} has {} rows x {} variables, the published file {} x {}".format(path, *values.shape, *shape))
+    spans = split_spans(rule, len(values), args.seq_len)
+    values = fill_missing(values, spans[0][1])
+    scaled = StandardScaler().fit(values[:spans[0][1]]).transform(values)
+    args.enc_in = values.shape[1]
+    splits = {name: Windows(scaled[a:b], args.seq_len, args.pred_len) for name, (a, b) in zip(SPLITS, spans)}
+    print("{}: {} variables; windows: {}".format(args.dataset, args.enc_in, ", ".join("{} {}".format(s, len(d)) for s, d in splits.items())))
+    return splits
+
+
+def make_loader(dataset, batch_size, train, num_workers=0):
+    """training: shuffled, the last incomplete batch dropped; validation and test: every window, in order"""
+    return DataLoader(dataset, batch_size=batch_size, shuffle=train, drop_last=train, num_workers=num_workers)

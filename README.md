@@ -1,7 +1,24 @@
 # DLTNet
 
-Model code of DLTNet, a multivariate long-term forecaster that uses the neighbours of every variable and their lags,
-with no Mamba or other sequence backbone.
+DLTNet is a multivariate long-term forecaster. Each variable gets a channel-independent base forecast. A forward
+lead-lag transfer then corrects it with the movements of the variable's neighbours at their lags. There is no Mamba or
+other sequence backbone. This repository holds the model and its full training pipeline on the standard benchmarks:
+ETT, Weather, ECL, Traffic, Exchange, Solar and PEMS.
+
+## Quick start
+
+```bash
+pip install -r requirements.txt
+bash scripts/download_data.sh                 # all datasets into data/ (or: bash scripts/download_data.sh ETT PEMS)
+python run.py --dataset ETTh1 --pred_len 96   # train, validate and test one setting (seed 2021)
+bash scripts/train.sh PEMS04                  # one dataset at its benchmark horizons (PEMS: 12 24 48 96)
+bash scripts/train_all.sh                     # every dataset
+```
+
+Each run prints its test MSE and MAE and keeps its best checkpoint in `checkpoints/`. It also appends one row to
+`results/results.tsv`: metrics, epochs, training time, parameter count, device, code version and all arguments.
+`scripts/train.sh` writes a log per run to `logs/<dataset>_<pred_len>.log`. A GPU is used when available
+(`--device auto`).
 
 ## The model
 
@@ -21,20 +38,88 @@ with no Mamba or other sequence backbone.
    each window.
 4. **Output.** `y = y0 + g_obs(h) f_obs + g_pred(h) f_pred`, with per-step gains that start at 1.
 
-## Files
+## Training
 
-| File | Content |
-| --- | --- |
-| `src/model/DLTNet.py` | the model, `Model(configs)` |
-| `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |
-| `src/layers/DLT_layers.py` | the neighbour selection (`select_neighbours`) |
-| `src/configs/custom_DLTNet.py` | its options for an `argparse` parser (`add_dltnet_parser`) |
+The loss is `(1 - a) MSE + a L_lag + dn_aux MSE(y0)`:
 
-Requirements: Python 3, PyTorch, NumPy.
+- `L_lag` is the lag-aligned residual loss: the mean of `|e_i(t) - e_j(t - tau_ij)|`, where `e` is the forecast minus
+  the target. It is taken over the selected pairs and the horizon steps `t >= tau_ij`, with `a = 0.5` (`--lag_loss`).
+- The last term keeps the base forecast a forecast of its own (`--dn_aux 0.5`).
 
-## Usage
+Adam runs at 3e-3, halved after every epoch, for at most 20 epochs. Early stopping (patience 3) uses the MSE over every
+validation window, and the best checkpoint is tested. The configuration is the same on every dataset:
 
-With the repository root on the Python path (the modules import `src.*`), for example from the root:
+| Setting | Value | Setting | Value |
+| --- | --- | --- | --- |
+| look-back `--seq_len` | 96 | base MLP `--d_model`, `--e_layers`, `--dropout` | 256, 1, 0.1 |
+| batch `--batch_size` | 32 | neighbours `--dlt_k`, largest lag `--dlt_L` | 8 (at most all others), 48 |
+| learning rate | 3e-3, halved every epoch | `--lag_loss`, `--dn_aux` | 0.5, 0.5 |
+| epochs, patience | 20, 3 | seed | 2021 |
+
+`--dn_train twostage` is an optional validation guard:
+
+1. Train the base alone, with the transfer closed.
+2. Train the transfer alone on the frozen base, starting from zero coefficients.
+3. Keep the transfer only if it lowers the validation loss; otherwise the model is the base.
+
+The result row then also has the test metrics of the base (`stage1_mse`, `stage1_mae`) and whether the transfer was
+kept.
+
+## Datasets
+
+| Dataset | Variables | Steps | Interval | Split (train : val : test) | Horizons |
+| --- | --- | --- | --- | --- | --- |
+| ETTh1, ETTh2 | 7 | 17,420 | 1 hour | 12 : 4 : 4 months | 96, 192, 336, 720 |
+| ETTm1, ETTm2 | 7 | 69,680 | 15 minutes | 12 : 4 : 4 months | 96, 192, 336, 720 |
+| Weather | 21 | 52,696 | 10 minutes | 7 : 1 : 2 | 96, 192, 336, 720 |
+| ECL | 321 | 26,304 | 1 hour | 7 : 1 : 2 | 96, 192, 336, 720 |
+| Traffic | 862 | 17,544 | 1 hour | 7 : 1 : 2 | 96, 192, 336, 720 |
+| Exchange | 8 | 7,588 | 1 day | 7 : 1 : 2 | 96, 192, 336, 720 |
+| Solar | 137 | 52,560 | 10 minutes | 7 : 1 : 2 | 96, 192, 336, 720 |
+| PEMS03 | 358 | 26,208 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 |
+| PEMS04 | 307 | 16,992 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 |
+| PEMS07 | 883 | 28,224 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 |
+| PEMS08 | 170 | 17,856 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 |
+
+- **Splits and windows.** The validation and test windows take their look-back from the split before, so every step
+  of a split is a target once. Every window is used: training drops only the last incomplete batch.
+- **Scaling.** Values are standardised per variable with the statistics of the training split. MSE and MAE are reported
+  on that scale.
+- **PEMS.** The PEMS files give traffic flow, feature 0 of the `.npz` files.
+
+## Options
+
+`python run.py --help` lists every option. Besides those of the table above:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--dataset` | (required) | one of the datasets above |
+| `--data_dir` | `./data` | where the data files are (layout of `scripts/download_data.sh`) |
+| `--pred_len` | 96 | horizon |
+| `--device` | `auto` | `auto` (CUDA when available), `cpu`, `cuda` |
+| `--threads` | 0 | CPU threads of PyTorch (0: its default) |
+| `--test_batch_size` | 0 | test batch size (0: `--batch_size`) |
+| `--result_file` | `./results/results.tsv` | the TSV that gets one row per run |
+| `--des` | | free label of the run (result row and checkpoint name) |
+| `--dn_transfer` | `basis` | kernels: `basis` (lag kernels), `shift` (one tap at the CCF peak lag), `lag0` (lag 0 only), `none` (the base alone) |
+| `--dn_parts` | `both` | `both`, `obs` (observed changes only), `pred` (forecast changes only) |
+| `--dn_dynamic` | 1 | input-dependent coefficients (0: static) |
+| `--dn_train` | `joint` | `joint`, or `twostage` (the validation guard) |
+| `--dlt_dyn_dim` | 16 | size of the window summary of the input-dependent coefficients |
+| `--dlt_ccf_len` | 8000 | most recent training steps used to select the neighbours |
+| `--dlt_neighbours` | `ccf` | `ccf` (top-k), `random` (k random sources, seeded by `--seed`), `all` |
+
+## Results
+
+Seed 2021, look-back 96, CPU. The tables show test MSE and MAE on the standardised scale, one row per horizon:
+
+<!-- results -->
+The runs are in progress; this table is filled from `results/results.tsv` as they finish.
+<!-- /results -->
+
+## Using the model in your own code
+
+With the repository root on the Python path:
 
 ```python
 from types import SimpleNamespace
@@ -54,37 +139,33 @@ y = model(x, None, None, None)                 # x [batch, seq_len, variables] -
 loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: + dn_aux x MSE of the base forecast
 ```
 
-The neighbours and their lags are buffers of the model, so a saved `state_dict` carries them and a loaded model needs no
-`prepare`. The other arguments of `forward` (time marks, decoder input) are not used.
+- **Saved models.** The neighbours and their lags are buffers of the model, so a saved `state_dict` carries them. A
+  loaded model needs no `prepare`.
+- **Unused arguments.** `forward` ignores its other arguments (time marks, decoder input).
+- **Lag-aligned loss.** `src/utils/losses.py` has it; the pairs are `model.idx` and `model.lag`.
 
-## Options
+## Files
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `dn_transfer` | `basis` | kernels: `basis` (lag kernels), `shift` (one tap at the CCF peak lag), `lag0` (lag 0 only), `none` (the base alone) |
-| `dn_parts` | `both` | `both`, `obs` (observed changes only), `pred` (forecast changes only) |
-| `dn_dynamic` | 1 | input-dependent coefficients (0: static) |
-| `dn_aux` | 0.5 | weight of the MSE of the base forecast in `extra_loss` (0: off) |
-| `dn_train` | `joint` | `joint`, or `twostage` (below) |
-| `dlt_k`, `dlt_L` | 8, 48 | neighbours per variable (at most all others), largest lag |
-| `dlt_dyn_dim` | 16 | size of the window summary of the input-dependent coefficients |
-| `dlt_ccf_len` | 8000 | most recent training steps used to select the neighbours |
-| `dlt_neighbours` | `ccf` | `ccf` (top-k), `random` (k random sources, seeded by `seed`), `all` |
+| File | Content |
+| --- | --- |
+| `run.py` | train, validate and test one setting; writes the result row |
+| `scripts/download_data.sh` | fetch the datasets into `data/` |
+| `scripts/train.sh`, `scripts/train_all.sh` | one dataset at its horizons; every dataset |
+| `src/model/DLTNet.py` | the model, `Model(configs)` |
+| `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |
+| `src/layers/DLT_layers.py` | the neighbour selection (`select_neighbours`) |
+| `src/data_provider/data_loader.py` | datasets, splits, scaling and windows |
+| `src/exp/exp_forecast.py` | training (joint or two-stage), validation and test |
+| `src/utils/losses.py` | the lag-aligned residual loss |
+| `src/configs/` | the options of `run.py` |
+| `results/results.tsv` | one row per run |
 
-The model also reads `seq_len`, `pred_len`, `enc_in`, `d_model`, `e_layers`, `dropout`, `use_norm` (default 1) and
-`seed` from `configs`.
+## Notes
 
-## Training
-
-DLTNet was trained with `0.5 MSE + 0.5 L_lag + extra_loss`, where `L_lag` is the mean of
-`|e_i(t) - e_j(t - tau_ij)|` (`e` = forecast minus target) over the selected pairs (`model.idx`, `model.lag`) and the
-horizon steps `t >= tau_ij`. Settings: `d_model` 256, one hidden layer, dropout 0.1, Adam at 3e-3 halved every epoch,
-batch 32, look-back 96, at most 20 epochs with early stopping on the validation loss (patience 3). The training loop and
-`L_lag` are not part of this repository.
-
-`dn_train="twostage"` is a validation guard, run by the training loop through the model's hooks:
-
-1. With `close_branch(True)`, train `backbone_parameters()`: the base alone.
-2. With `close_branch(False)`, train `branch_parameters()` on the frozen base. The transfer starts from zero
-   coefficients.
-3. Keep the transfer only if it lowers the validation loss; otherwise close it again.
+- **Many variables.** Above 64 variables the transfer takes the neighbours one slot at a time. Its backward pass
+  recomputes the gathered sources instead of storing them, which keeps training memory near that of a single copy.
+  ECL, Traffic, Solar and PEMS run this way; the results match the direct computation up to float32 rounding.
+- **CPU time.** On one CPU thread an epoch takes about 2 s on Exchange and 4 to 10 minutes on Solar, ECL or PEMS03 at
+  96 steps. PEMS07, Traffic and the long horizons of ECL and Solar take longer; use a GPU for them.
+- **Reproducibility.** Runs on one CPU thread (`--threads 1`) are deterministic: rerunning a setting gives the same
+  numbers.

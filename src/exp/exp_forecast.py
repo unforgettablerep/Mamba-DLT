@@ -1,0 +1,176 @@
+import os
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+from torch import optim
+
+from src.data_provider.data_loader import load_splits, make_loader
+from src.layers.DLT_layers import select_neighbours
+from src.model.DLTNet import Model
+from src.utils.losses import lag_residual_loss
+from src.utils.metrics import StreamMetrics
+from src.utils.tools import EarlyStopping, adjust_learning_rate, pick_device
+
+
+def checkpoint_name(args):
+    label = "_" + args.des if args.des else ""
+    return "{}_sl{}_pl{}_{}_s{}{}.pth".format(args.dataset, args.seq_len, args.pred_len, args.dn_train, args.seed, label)
+
+
+class Experiment:
+    """Training, validation and test of DLTNet on one dataset and horizon.
+
+    Training loss: (1 - a) MSE + a L_lag (--lag_loss a; the pairs and lags of the model's neighbours) + the model's
+    extra_loss (--dn_aux x MSE of the base forecast). Early stopping on the validation MSE over every validation window;
+    the best checkpoint is tested. --dn_train twostage (validation guard): stage 1 trains the base with the transfer
+    closed, stage 2 the transfer alone on the frozen base, kept only if it lowers the validation loss.
+    """
+
+    def __init__(self, args):
+        self.args = args
+        self.device = pick_device(args.device)
+        print("device:", self.device)
+        self.data = load_splits(args)                                  # sets args.enc_in
+        self.model = Model(args).float().to(self.device)
+        self.n_params = sum(p.numel() for p in self.model.parameters())
+        print("parameters:", self.n_params)
+        self.pairs = None                                              # (neighbours, lags) [C, k] of the lag-aligned loss
+        self.info = {}
+
+    def _loss_pairs(self):
+        net, args = self.model, self.args
+        if hasattr(net, "idx"):
+            return net.idx, net.lag
+        k = max(1, min(args.dlt_k, args.enc_in - 1))                    # the base alone: the same selection as the model's
+        idx, lag = select_neighbours(self.data["train"].values, k, args.dlt_L, args.dlt_ccf_len, mode=args.dlt_neighbours, seed=args.seed)
+        return idx.to(self.device), lag.to(self.device)
+
+    def _train_epoch(self, loader, optimizer, criterion, epoch):
+        net, args = self.model, self.args
+        net.train()
+        losses = []
+        t0, steps = time.time(), len(loader)
+        for i, (x, y) in enumerate(loader):
+            optimizer.zero_grad()
+            x, y = x.to(self.device), y.to(self.device)
+            out = net(x, None, None, None)
+            loss = criterion(out, y)
+            losses.append(loss.item())
+            if self.pairs is not None:
+                loss = (1 - args.lag_loss) * loss + args.lag_loss * lag_residual_loss(out, y, *self.pairs)
+            loss = loss + net.extra_loss(x, out, y)
+            loss.backward()
+            optimizer.step()
+            if (i + 1) % 100 == 0:
+                speed = (time.time() - t0) / (i + 1)
+                print("\titers: {}/{}, epoch: {} | loss: {:.7f} | {:.3f}s/iter".format(i + 1, steps, epoch + 1, loss.item(), speed))
+        return float(np.average(losses))
+
+    @torch.no_grad()
+    def vali(self, loader, criterion):
+        """the MSE over every validation window"""
+        self.model.eval()
+        losses, sizes = [], []
+        for x, y in loader:
+            out = self.model(x.to(self.device), None, None, None)
+            losses.append(criterion(out, y.to(self.device)).item())
+            sizes.append(len(x))
+        self.model.train()
+        return float(np.average(losses, weights=sizes)) if losses else float("nan")
+
+    def _fit(self, optimizer, train_loader, val_loader, criterion, path, stopper, stage=""):
+        """epochs with early stopping; returns (epochs run, best epoch, best validation loss). Stage 2 of the two-stage
+        training ends at a NaN or infinite validation loss."""
+        args = self.args
+        best, best_epoch, epochs = stopper.val_loss_min, 0, 0
+        for epoch in range(args.train_epochs):
+            t0 = time.time()
+            train_loss = self._train_epoch(train_loader, optimizer, criterion, epoch)
+            val_loss = self.vali(val_loader, criterion)
+            epochs = epoch + 1
+            print("{}Epoch: {} | {:.1f}s | Train Loss: {:.7f} Vali Loss: {:.7f}".format(stage, epochs, time.time() - t0, train_loss, val_loss))
+            if stage.startswith("Stage 2") and not np.isfinite(val_loss):
+                print("Stage 2 stops: the validation loss is not finite")
+                break
+            if np.isfinite(val_loss) and val_loss < best:
+                best, best_epoch = val_loss, epochs
+            stopper(val_loss, self.model, path)
+            if stopper.early_stop:
+                print("Early stopping")
+                break
+            adjust_learning_rate(optimizer, epoch + 1, args)
+        return epochs, best_epoch, best
+
+    def train(self):
+        args, net = self.args, self.model
+        train_loader = make_loader(self.data["train"], args.batch_size, True, args.num_workers)
+        val_loader = make_loader(self.data["val"], args.batch_size, False, args.num_workers)
+        net.prepare(self.data["train"].values)                         # neighbours and lags on the training split
+        if args.lag_loss > 0:
+            self.pairs = self._loss_pairs()
+        os.makedirs(args.checkpoints, exist_ok=True)
+        path = os.path.join(args.checkpoints, checkpoint_name(args))
+        criterion = nn.MSELoss()
+        two_stage = net.lag_train == "twostage"
+        if two_stage:
+            net.close_branch(True)
+        optimizer = optim.Adam(net.backbone_parameters() if two_stage else net.parameters(), lr=args.learning_rate)
+        start = time.time()
+        stopper = EarlyStopping(args.patience)
+        epochs, best_epoch, _ = self._fit(optimizer, train_loader, val_loader, criterion, path, stopper, "Stage 1 " if two_stage else "")
+        if stopper.best_score is None:
+            print("WARNING: no finite validation loss; the last state is tested")
+            torch.save(net.state_dict(), path)
+        net.load_state_dict(torch.load(path, map_location=self.device))
+        self.info = {"epochs": epochs, "best_epoch": best_epoch}
+        if two_stage:
+            net.close_branch(False)
+            base = net.backbone_parameters()
+            for p in base:
+                p.requires_grad_(False)
+            optimizer = optim.Adam(list(net.branch_parameters()), lr=args.learning_rate)
+            stopper = EarlyStopping(args.patience)
+            begin = self.vali(val_loader, criterion)                   # the transfer starts at 0: the base's forecast
+            stopper(begin, net, path)
+            epochs2, best2, val2 = self._fit(optimizer, train_loader, val_loader, criterion, path, stopper, "Stage 2 ")
+            for p in base:
+                p.requires_grad_(True)
+            net.load_state_dict(torch.load(path, map_location=self.device))
+            kept = best2 > 0
+            if not kept:
+                net.close_branch(True)                                 # the model stays the base of stage 1
+            print("Transfer {} (validation loss {:.7f} -> {:.7f})".format("kept" if kept else "dropped: the model is the base", begin, val2))
+            self.info.update({"stage2_epochs": epochs2, "transfer_kept": int(kept)})
+        self.info["train_secs"] = round(time.time() - start, 1)
+        self.info["checkpoint"] = path
+        return net
+
+    @torch.no_grad()
+    def _evaluate(self, loader):
+        self.model.eval()
+        metrics = StreamMetrics()
+        for x, y in loader:
+            out = self.model(x.to(self.device), None, None, None)
+            metrics.update(out.cpu().numpy(), y.numpy())
+        if metrics.nonfinite:
+            print("WARNING: {} of {} forecast values are NaN or inf".format(metrics.nonfinite, metrics.n))
+        return metrics.result()
+
+    def test(self):
+        """test MSE and MAE of the trained model; with --dn_train twostage also those of the base of stage 1"""
+        args, net = self.args, self.model
+        loader = make_loader(self.data["test"], args.test_batch_size or args.batch_size, False, args.num_workers)
+        out = {}
+        two_stage = net.lag_train == "twostage"
+        if two_stage and not net.lag_closed:                          # the transfer was kept: test the base alone too
+            net.close_branch(True)
+            out["stage1_mse"], out["stage1_mae"] = self._evaluate(loader)
+            net.close_branch(False)
+        out["mse"], out["mae"] = self._evaluate(loader)
+        if two_stage and "stage1_mse" not in out:                     # dropped: the model is the base of stage 1
+            out["stage1_mse"], out["stage1_mae"] = out["mse"], out["mae"]
+        out["rmse"] = float(np.sqrt(out["mse"]))
+        print("test mse:{:.6f}, mae:{:.6f}".format(out["mse"], out["mae"]))
+        return out
