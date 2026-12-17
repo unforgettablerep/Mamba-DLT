@@ -3,7 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from src.layers.DLT_layers import NEIGHBOUR_MODES, select_neighbours
-from src.layers.DLTNet_layers import PARTS, TRAININGS, TRANSFERS, combine, log_lag_basis, observed_basis, predicted_basis, split_trajectories, transfer
+from src.layers.DLTNet_layers import PARTS, TRAININGS, TRANSFERS, combine, log_lag_basis, observed_transfer, predicted_basis, split_trajectories, transfer
 
 
 class Model(nn.Module):
@@ -149,7 +149,7 @@ class Model(nn.Module):
         obs, pred = hasattr(self, "g_obs"), hasattr(self, "g_pred")
         if self.transfer_kind == "basis":
             H = y0.shape[-1]
-            f_obs = combine(observed_basis(xn, self.phi, H), self.idx, coef) if obs else None
+            f_obs = observed_transfer(xn, self.phi, H, self.idx, coef) if obs else None
             f_pred = combine(predicted_basis(y0 - xn[..., -1:], self.phi), self.idx, coef) if pred else None
             return f_obs, f_pred
         T = xn.shape[-1]

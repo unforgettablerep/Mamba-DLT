@@ -86,6 +86,33 @@ def predicted_basis(dd, phi):
     return z.view(B, C, R, H)
 
 
+class _GatherCombine(torch.autograd.Function):
+    """combine() above DENSE_MAX variables: f[b, i] = sum_m coef[b, i, m] . u[b, idx[i, m]], one neighbour slot m at a
+    time. The backward pass gathers the sources again instead of keeping the k gathered copies of u, so training needs
+    the memory of u, not k times it (Traffic, ECL and PEMS07 at long horizons)."""
+
+    @staticmethod
+    def forward(ctx, u, coef, idx):
+        # u [B, C, R, H], coef [B, C, k, R], idx [C, k] -> [B, C, H]
+        ctx.save_for_backward(u, coef, idx)
+        out = u.new_zeros(u.shape[0], u.shape[1], u.shape[3])
+        for m in range(idx.shape[1]):
+            out += torch.matmul(coef[:, :, m].unsqueeze(-2), u.index_select(1, idx[:, m])).squeeze(-2)
+        return out
+
+    @staticmethod
+    def backward(ctx, g):
+        u, coef, idx = ctx.saved_tensors
+        gu = torch.zeros_like(u) if ctx.needs_input_grad[0] else None
+        gc = torch.empty_like(coef) if ctx.needs_input_grad[1] else None
+        for m in range(idx.shape[1]):
+            if gc is not None:
+                gc[:, :, m] = torch.matmul(u.index_select(1, idx[:, m]), g.unsqueeze(-1)).squeeze(-1)
+            if gu is not None:
+                gu.index_add_(1, idx[:, m], coef[:, :, m].unsqueeze(-1) * g.unsqueeze(-2))
+        return gu, gc, None
+
+
 def combine(u, idx, coef):
     """f_i(h) = sum_m sum_r coef[i, m, r] u[idx[i, m], r](h) for the per-source increments u [B, C, R, H] and the
     coefficients coef [(B,) C, k, R]: [B, C, H]"""
@@ -95,10 +122,17 @@ def combine(u, idx, coef):
         lead = coef.shape[:-3]
         A = coef.new_zeros(*lead, C, C, R).scatter(-2, idx[..., None].expand(*lead, C, k, R), coef)
         return torch.matmul(A.reshape(*lead, C, C * R), u.reshape(B, C * R, H))
-    out = 0
-    for m in range(k):
-        out = out + torch.einsum("bcrh,bcr->bch", u[:, idx[:, m]], coef[..., m, :].expand(B, -1, -1))
-    return out
+    return _GatherCombine.apply(u, coef.expand(B, C, k, R), idx)
+
+
+def observed_transfer(xn, phi, H, idx, coef):
+    """f_obs [B, C, H] = combine(observed_basis(xn, phi, H), idx, coef). Above DENSE_MAX variables the held steps
+    h >= L, whose increments all equal those of step L, are combined once and repeated (the same values)."""
+    n = phi.shape[1] - 1
+    if xn.shape[1] <= DENSE_MAX or H <= n:
+        return combine(observed_basis(xn, phi, H), idx, coef)
+    f = combine(observed_basis(xn, phi, n), idx, coef)
+    return torch.cat([f, f[..., -1:].expand(*f.shape[:-1], H - n)], dim=-1)
 
 
 def transfer(x, T, idx, coef, phi=None, lag=None):
