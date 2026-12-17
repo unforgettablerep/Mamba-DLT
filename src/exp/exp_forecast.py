@@ -52,10 +52,10 @@ class Experiment:
         net.train()
         losses = []
         t0, steps = time.time(), len(loader)
-        for i, (x, y) in enumerate(loader):
+        for i, (x, y, m, s) in enumerate(loader):
             optimizer.zero_grad()
             x, y = x.to(self.device), y.to(self.device)
-            out = net(x, None, None, None)
+            out = net(x, m.to(self.device), None, None, start=s.to(self.device))
             loss = criterion(out, y)
             losses.append(loss.item())
             if self.pairs is not None:
@@ -73,8 +73,8 @@ class Experiment:
         """the MSE over every validation window"""
         self.model.eval()
         losses, sizes = [], []
-        for x, y in loader:
-            out = self.model(x.to(self.device), None, None, None)
+        for x, y, m, s in loader:
+            out = self.model(x.to(self.device), m.to(self.device), None, None, start=s.to(self.device))
             losses.append(criterion(out, y.to(self.device)).item())
             sizes.append(len(x))
         self.model.train()
@@ -151,8 +151,8 @@ class Experiment:
     def _evaluate(self, loader):
         self.model.eval()
         metrics = StreamMetrics()
-        for x, y in loader:
-            out = self.model(x.to(self.device), None, None, None)
+        for x, y, m, s in loader:
+            out = self.model(x.to(self.device), m.to(self.device), None, None, start=s.to(self.device))
             metrics.update(out.cpu().numpy(), y.numpy())
         if metrics.nonfinite:
             print("WARNING: {} of {} forecast values are NaN or inf".format(metrics.nonfinite, metrics.n))

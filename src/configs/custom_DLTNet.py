@@ -1,10 +1,29 @@
 from src.layers.DLT_layers import NEIGHBOUR_MODES
 from src.layers.DLTNet_layers import PARTS, TRAININGS, TRANSFERS
+from src.layers.DLTNet_mixer import BACKBONES
 
 
 def add_dltnet_parser(parser):
-    """DLTNet (src/model/DLTNet.py): base width --d_model, hidden layers --e_layers, --dropout; the transfer below; the
-    neighbours as the DLT branch selects them (src/layers/DLT_layers.py)."""
+    """DLTNet (src/model/DLTNet.py): the base (--dn_backbone; width --d_model, --dropout; MLP hidden layers --e_layers or
+    mixer blocks --dn_blocks), the transfer below, the neighbours as the DLT branch selects them (src/layers/DLT_layers.py)."""
+    parser.add_argument("--dn_backbone", type=str, default="mixer", choices=list(BACKBONES),
+                        help="base forecaster: ci (linear map + MLP shared by the variables, channel-independent), mixer (ci + the neighbour "
+                             "mixer, a correction that starts at zero: variable tokens attending to their neighbours and a core token), mamba "
+                             "(the mixer with the temporal features of bidirectional Mamba-2 blocks over patch tokens)")
+    parser.add_argument("--dn_blocks", type=int, default=2, help="mixer blocks")
+    parser.add_argument("--dn_heads", type=int, default=4, help="attention heads of the mixer")
+    parser.add_argument("--dn_ff", type=int, default=0, help="feed-forward width of the mixer (0: --d_model)")
+    parser.add_argument("--dn_stats", type=int, default=0,
+                        help="window mean and log standard deviation in the mixer tokens (1 = on; off by default: the level drifts on ETT)")
+    parser.add_argument("--dn_marks", type=int, default=0,
+                        help="time-mark tokens in the mixer, on the datasets with time stamps (1 = on; off by default: they let the mixer overfit ETT)")
+    parser.add_argument("--dn_patch", type=int, default=8, help="patch length of the temporal path (--dn_backbone mamba)")
+    parser.add_argument("--dn_tdim", type=int, default=64, help="width of the patch tokens of the temporal path")
+    parser.add_argument("--dn_tblocks", type=int, default=1, help="bidirectional Mamba-2 blocks of the temporal path")
+    parser.add_argument("--dn_state", type=int, default=16, help="state size of the Mamba-2 layers")
+    parser.add_argument("--dn_cycle", type=int, default=1,
+                        help="learnable cycle of every variable over the period of the dataset, taken out of the window and added back to the "
+                             "forecast (residual cycle forecasting), and its segment at the phase of the window in the mixer tokens (1 = on)")
     parser.add_argument("--dn_transfer", type=str, default="basis", choices=list(TRANSFERS),
                         help="kernels of the forward lead-lag transfer: basis (log-spaced lag kernels), shift (one tap at the CCF peak lag), "
                              "lag0 (one tap at lag 0: the forecast changes of the neighbours), none (the channel-independent base alone)")

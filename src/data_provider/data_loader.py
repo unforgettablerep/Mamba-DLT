@@ -5,7 +5,9 @@ directly in --data_dir is found too). The protocol is that of the iTransformer a
 ETT 12 / 4 / 4 months; Weather, ECL, Traffic, Exchange and Solar 7:1:2; PEMS 6:2:2. The validation and test splits
 start seq_len rows early, the look-back of their first window, except on PEMS, whose windows lie inside each split.
 Every variable is standardised with the mean and standard deviation of the training split, and the metrics are
-reported on that scale.
+reported on that scale. The files with time stamps (ETT, Weather, ECL, Traffic, Exchange) also give the time marks of
+the iTransformer and S-Mamba code (timeF features at their default frequency h: hour of day, day of week, day of month,
+day of year, each scaled to [-0.5, 0.5]); Solar and PEMS have none, as there.
 """
 import os
 import warnings
@@ -38,6 +40,12 @@ DATASETS = {
 }
 
 
+# period of every dataset in steps (the cycle lengths of CycleNet and TQNet: a day, a week for hourly ECL and Traffic);
+# Exchange has none
+CYCLES = {"ETTh1": 24, "ETTh2": 24, "ETTm1": 96, "ETTm2": 96, "Weather": 144, "ECL": 168, "Traffic": 168, "Exchange": 1,
+          "Solar": 144, "PEMS03": 288, "PEMS04": 288, "PEMS07": 288, "PEMS08": 288}
+
+
 def data_file(name, data_dir):
     rel = DATASETS[name][0]
     for path in (os.path.join(data_dir, rel), os.path.join(data_dir, os.path.basename(rel))):
@@ -57,6 +65,17 @@ def read_values(path):
     df = pd.read_csv(path)
     cols = [c for c in df.columns[1:] if c != "OT"] + (["OT"] if "OT" in df.columns else [])
     return df[cols].values.astype(np.float64)
+
+
+def read_marks(path):
+    """time marks [rows, 4] float32 of a CSV file (its first column, the date): hour of day, day of week, day of month,
+    day of year, each scaled to [-0.5, 0.5] (timeF features of frequency h); [rows, 0] for files without time stamps"""
+    if not path.endswith(".csv"):
+        rows = len(np.load(path, allow_pickle=False)["data"]) if path.endswith(".npz") else len(pd.read_csv(path, header=None))
+        return np.zeros((rows, 0), dtype=np.float32)
+    d = pd.DatetimeIndex(pd.to_datetime(pd.read_csv(path, usecols=[0]).iloc[:, 0]))
+    marks = [d.hour / 23.0 - 0.5, d.dayofweek / 6.0 - 0.5, (d.day - 1) / 30.0 - 0.5, (d.dayofyear - 1) / 365.0 - 0.5]
+    return np.stack([np.asarray(m, dtype=np.float64) for m in marks], axis=1).astype(np.float32)
 
 
 def split_spans(rule, n, seq_len):
@@ -92,19 +111,22 @@ def fill_missing(values, train_end):
 
 
 class Windows(Dataset):
-    """The forecast windows of one split: x the seq_len steps before a forecast, y its pred_len steps ([steps, variables])."""
+    """The forecast windows of one split: x the seq_len steps before a forecast, y its pred_len steps ([steps, variables]),
+    m the time marks of the seq_len steps ([steps, marks]; no columns without time stamps), s the row of the first step
+    of x in the whole series (its phase in the cycle of the dataset)."""
 
-    def __init__(self, values, seq_len, pred_len):
+    def __init__(self, values, seq_len, pred_len, marks=None, offset=0):
         self.values = values                                   # float64 [rows, variables], standardised
         self.data = torch.from_numpy(values.astype(np.float32))
-        self.seq_len, self.pred_len = seq_len, pred_len
+        self.marks = torch.from_numpy(marks if marks is not None else np.zeros((len(values), 0), dtype=np.float32))
+        self.seq_len, self.pred_len, self.offset = seq_len, pred_len, offset
 
     def __len__(self):
         return max(0, len(self.values) - self.seq_len - self.pred_len + 1)
 
     def __getitem__(self, i):
         j = i + self.seq_len
-        return self.data[i:j], self.data[j:j + self.pred_len]
+        return self.data[i:j], self.data[j:j + self.pred_len], self.marks[i:j], self.offset + i
 
 
 def load_splits(args):
@@ -112,14 +134,17 @@ def load_splits(args):
     path = data_file(args.dataset, args.data_dir)
     _, rule, shape, _ = DATASETS[args.dataset]
     values = read_values(path)
+    marks = read_marks(path)
     if values.shape != shape:
         print("WARNING: {} has {} rows x {} variables, the published file {} x {}".format(path, *values.shape, *shape))
     spans = split_spans(rule, len(values), args.seq_len)
     values = fill_missing(values, spans[0][1])
     scaled = StandardScaler().fit(values[:spans[0][1]]).transform(values)
     args.enc_in = values.shape[1]
-    splits = {name: Windows(scaled[a:b], args.seq_len, args.pred_len) for name, (a, b) in zip(SPLITS, spans)}
-    print("{}: {} variables; windows: {}".format(args.dataset, args.enc_in, ", ".join("{} {}".format(s, len(d)) for s, d in splits.items())))
+    args.cycle_len = CYCLES[args.dataset]
+    splits = {name: Windows(scaled[a:b], args.seq_len, args.pred_len, marks[a:b], a) for name, (a, b) in zip(SPLITS, spans)}
+    print("{}: {} variables, {} time marks; windows: {}".format(args.dataset, args.enc_in, marks.shape[1],
+                                                                ", ".join("{} {}".format(s, len(d)) for s, d in splits.items())))
     return splits
 
 

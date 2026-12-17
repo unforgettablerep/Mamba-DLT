@@ -4,13 +4,24 @@ import torch.nn.functional as F
 
 from src.layers.DLT_layers import NEIGHBOUR_MODES, select_neighbours
 from src.layers.DLTNet_layers import PARTS, TRAININGS, TRANSFERS, combine, log_lag_basis, observed_transfer, predicted_basis, split_trajectories, transfer
+from src.layers.DLTNet_mamba import Cycles, TemporalEncoder
+from src.layers.DLTNet_mixer import BACKBONES, NeighbourMixer
 
 
 class Model(nn.Module):
     """DLTNet: a stand-alone forecaster that uses the neighbours of every variable and their lags, without S-Mamba.
 
-    1. base: per-window normalisation (RevIN without affine), then a linear map of the window plus an MLP, shared by the
-       variables (channel-independent): the base forecast y0 [B, C, H];
+    1. base: per-window normalisation (RevIN without affine), then a linear map of the window plus an MLP shared by the
+       variables (channel-independent; --dn_backbone ci), plus, as a correction that starts at zero,
+       --dn_backbone mixer: the neighbour mixer (src/layers/DLTNet_mixer.py; channel-dependent): variable tokens that
+       attend to their neighbours (with their peak-lag buckets) and a core token of all variables; with --dn_cycle, every
+       token also holds the segment of the variable's cycle at the phase of the window (the periodic query of TQNet);
+       optional: the window mean and log standard deviation in every token (--dn_stats), the time-mark tokens (--dn_marks);
+       --dn_backbone mamba: the neighbour mixer, its tokens also given the temporal features of every variable: patch
+       tokens through bidirectional Mamba-2 blocks (src/layers/DLTNet_mamba.py), which also reach the output directly;
+       with --dn_cycle, a learnable cycle of every variable (the period of the dataset) is taken out of the normalised
+       window before the base and added back to the forecast (residual cycle forecasting, CycleNet);
+       the base forecast y0 [B, C, H];
     2. forward lead-lag transfer (src/layers/DLTNet_layers.py) from the k CCF neighbours of every variable (training
        split, as the DLT branch selects them): the change of a leader over [T - 1 - tau, T - 1 + h - tau], its observed
        part f_obs and the part on its base forecast f_pred; kernels --dn_transfer, coefficients alpha_ij, input-dependent
@@ -30,6 +41,12 @@ class Model(nn.Module):
         self.pred_len = H = configs.pred_len
         self.C = C = configs.enc_in
         self.use_norm = bool(getattr(configs, "use_norm", 1))
+        self.backbone = getattr(configs, "dn_backbone", "mixer")
+        if self.backbone not in BACKBONES:
+            raise ValueError("--dn_backbone must be one of {}, got {}".format(BACKBONES, self.backbone))
+        self.use_marks = bool(getattr(configs, "dn_marks", 0))
+        W = int(getattr(configs, "cycle_len", 1) or 1)
+        self.cycles = Cycles(configs.enc_in, W) if bool(getattr(configs, "dn_cycle", 1)) and W > 1 else None
         self.transfer_kind = getattr(configs, "dn_transfer", "basis")
         if self.transfer_kind not in TRANSFERS:
             raise ValueError("--dn_transfer must be one of {}, got {}".format(TRANSFERS, self.transfer_kind))
@@ -56,7 +73,7 @@ class Model(nn.Module):
             raise ValueError("--dn_train twostage needs a transfer (--dn_transfer basis, shift or lag0)")
         if self.transfer_kind == "lag0" and self.parts == "obs":
             raise ValueError("--dn_transfer lag0 has no observed part (the change of a leader at lag 0 lies after T - 1)")
-        if self.transfer_kind != "none" and not 1 <= L < T:
+        if (self.transfer_kind != "none" or self.backbone != "ci") and not 1 <= L < T:
             raise ValueError("--dlt_L must be in 1..seq_len - 1, got {}".format(L))
         d, n_hidden, p = configs.d_model, max(1, configs.e_layers), configs.dropout
         self.linear = nn.Linear(T, H)
@@ -65,15 +82,24 @@ class Model(nn.Module):
             layers += [nn.Linear(width, d), nn.GELU(), nn.Dropout(p)]
             width = d
         self.mlp = nn.Sequential(*layers, nn.Linear(width, H))
+        if self.backbone != "ci":
+            extra = 0
+            if self.backbone == "mamba":
+                self.temporal = TemporalEncoder(T, getattr(configs, "dn_patch", 8), getattr(configs, "dn_tdim", 64), getattr(configs, "dn_tblocks", 1), p,
+                                                getattr(configs, "dn_state", 16))
+                extra = self.temporal.out_dim
+            self.mixer = NeighbourMixer(T, H, d, getattr(configs, "dn_blocks", 2), getattr(configs, "dn_heads", 4), getattr(configs, "dn_ff", 0) or d,
+                                        p, L, stats=bool(getattr(configs, "dn_stats", 0)), extra_dim=extra, phase=self.cycles is not None)
         self._y0 = None
+        if self.transfer_kind != "none" or self.backbone != "ci":              # the neighbours of the transfer and the mixer
+            self.register_buffer("idx", torch.zeros(C, k, dtype=torch.long))
+            self.register_buffer("lag", torch.zeros(C, k, dtype=torch.long))
+            self.register_buffer("prepared", torch.zeros((), dtype=torch.bool))
         if self.transfer_kind == "none":
             return
         # two-stage training: the transfer draws its initial values, then the random state is put back, so that stage 1
         # sees the same random numbers (order of the training windows, dropout) as the base alone
         rng = torch.get_rng_state() if self.lag_train == "twostage" else None
-        self.register_buffer("idx", torch.zeros(C, k, dtype=torch.long))
-        self.register_buffer("lag", torch.zeros(C, k, dtype=torch.long))
-        self.register_buffer("prepared", torch.zeros((), dtype=torch.bool))
         if self.transfer_kind == "basis":
             self.phi = nn.Parameter(log_lag_basis(L))
             self.R = self.phi.shape[0]
@@ -98,7 +124,7 @@ class Model(nn.Module):
     def branch_parameters(self):
         """The transfer: lag kernels, coefficients, their MLPs and the per-step gains."""
         for name, p in self.named_parameters():
-            if not name.startswith(("linear.", "mlp.")):
+            if not name.startswith(("linear.", "mlp.", "mixer.", "temporal.", "cycles.")):
                 yield p
 
     def backbone_parameters(self):
@@ -115,19 +141,31 @@ class Model(nn.Module):
     @torch.no_grad()
     def prepare(self, train_data):
         """Neighbours and peak lags on the training split (src/layers/DLT_layers.py select_neighbours)."""
-        if self.transfer_kind == "none":
+        if not hasattr(self, "idx"):
             return
         values = getattr(train_data, "data_x", train_data)
         idx, lag = select_neighbours(values, self.k, self.L, self.ccf_len, device=self.idx.device, mode=self.neighbours, seed=self.neighbour_seed)
         self.idx.copy_(idx)
         self.lag.copy_(lag)
         self.prepared.fill_(True)
-        print("[DLTNet] transfer={} parts={}: k={} neighbours per variable ({}), peak lag 0 for {:.0%} of pairs".format(
-            self.transfer_kind, self.parts, self.k, self.neighbours, (lag == 0).float().mean().item()))
+        print("[DLTNet] backbone={} transfer={} parts={}: k={} neighbours per variable ({}), peak lag 0 for {:.0%} of pairs".format(
+            self.backbone, self.transfer_kind, self.parts, self.k, self.neighbours, (lag == 0).float().mean().item() if lag.numel() else 0.0))
 
-    def base(self, xn):
-        """the channel-independent base forecast of the normalised windows xn [B, C, T]: [B, C, H]"""
-        return self.linear(xn) + self.mlp(xn)
+    def _check_prepared(self):
+        if not getattr(self, "_ready", False):
+            if not bool(self.prepared):
+                raise RuntimeError("DLTNet: neighbours not selected; call model.prepare(train_data) before training, or load a trained checkpoint")
+            self._ready = True
+
+    def base(self, xn, stats=None, marks=None, query=None):
+        """the base forecast of the normalised windows xn [B, C, T] (stats [B, C, 2]: window mean and log standard deviation;
+        marks [B, M, T]: time marks; query [B, C, T]: cycle segments at the phase of the window; used by the mixer): [B, C, H]"""
+        y0 = self.linear(xn) + self.mlp(xn)
+        if self.backbone == "ci":
+            return y0
+        nb, bucket = self.mixer.graph(self.idx, self.lag)
+        extra = self.temporal(xn) if self.backbone == "mamba" else None
+        return y0 + self.mixer(xn, stats, marks, nb, bucket, extra, query)
 
     def coefficients(self, xn):
         """alpha [C, k, R] (basis) or [C, k] (one tap), times 1 + tanh(MLP([s_i || s_j])) with --dn_dynamic 1: [B, C, k, ...]"""
@@ -141,10 +179,6 @@ class Model(nn.Module):
 
     def transfer_parts(self, xn, y0):
         """(f_obs, f_pred) [B, C, H] of the window xn and the base forecast y0; None for a part that is off"""
-        if not getattr(self, "_ready", False):
-            if not bool(self.prepared):
-                raise RuntimeError("DLTNet: neighbours not selected; call model.prepare(train_data) before training, or load a trained checkpoint")
-            self._ready = True
         coef = self.coefficients(xn)
         obs, pred = hasattr(self, "g_obs"), hasattr(self, "g_pred")
         if self.transfer_kind == "basis":
@@ -159,7 +193,7 @@ class Model(nn.Module):
         f_pred = transfer(d, T, self.idx, coef, lag=lag) if pred else None
         return f_obs, f_pred
 
-    def forecast(self, x_enc):
+    def forecast(self, x_enc, x_mark_enc=None, start=None):
         x = x_enc.permute(0, 2, 1)
         # x: [B, C, T]
         if self.use_norm:
@@ -168,7 +202,22 @@ class Model(nn.Module):
         else:
             mu, sd = torch.zeros_like(x[..., :1]), torch.ones_like(x[..., :1])
         xn = (x - mu) / sd
-        y0 = self.base(xn)
+        if hasattr(self, "idx"):
+            self._check_prepared()
+        cyc = query = None
+        if self.cycles is not None:
+            if start is None:
+                raise ValueError("DLTNet with --dn_cycle needs start, the row of the first step of every window [B]")
+            T, H = xn.shape[-1], self.pred_len
+            query = self.cycles.segment(start, T)
+            xn = xn - query
+            cyc = self.cycles.segment(start + T, H)
+        stats = marks = None
+        if self.backbone != "ci":
+            stats = torch.cat([mu, sd.log()], dim=-1)
+            if self.use_marks and x_mark_enc is not None and x_mark_enc.shape[-1] > 0:
+                marks = x_mark_enc.permute(0, 2, 1)
+        y0 = self.base(xn, stats, marks, query)
         y = y0
         if self.transfer_kind != "none" and not self.lag_closed:
             f_obs, f_pred = self.transfer_parts(xn, y0)
@@ -176,11 +225,13 @@ class Model(nn.Module):
                 y = y + self.g_obs * f_obs
             if f_pred is not None:
                 y = y + self.g_pred * f_pred
+        if cyc is not None:                                                # forecasts of the residual, plus the cycle
+            y, y0 = y + cyc, y0 + cyc
         self._y0 = (y0 * sd + mu).permute(0, 2, 1) if self.training and self.aux > 0 and not self.lag_closed else None
         return (y * sd + mu).permute(0, 2, 1)
 
-    def forward(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask=None):
-        return self.forecast(x_enc)[:, -self.pred_len:, :]
+    def forward(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask=None, start=None):
+        return self.forecast(x_enc, x_mark_enc, start)[:, -self.pred_len:, :]
 
     def extra_loss(self, batch_x, outputs, batch_y):
         """--dn_aux x MSE of the base forecast of the last forward pass (training)"""

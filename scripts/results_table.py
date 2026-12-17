@@ -5,12 +5,16 @@
                                                       <!-- /results -->
     python scripts/results_table.py --seed 2022 --dn_train twostage --file other.tsv
     python scripts/results_table.py --file results/results_gpu.tsv --device cuda
+    python scripts/results_table.py --backbone ci --cycle 0          only the first version of DLTNet
 
 Reads the result rows; for a setting run more than once, the last row counts. Results of different devices are not
-mixed: a file with runs on more than one device needs --device. Writes README.md only with --readme.
+mixed, nor those of different configurations (--dn_backbone, --dn_cycle; rows without them come from the first
+version: ci, no cycle): a file with more than one needs --device, --backbone or --cycle. Writes README.md only with
+--readme.
 """
 import argparse
 import csv
+import json
 import os
 import sys
 
@@ -20,15 +24,25 @@ sys.path.insert(0, ROOT)
 from src.data_provider.data_loader import DATASETS, LONG, SHORT
 
 
-def load(path, seed, dn_train, des, device):
-    """{(dataset, pred_len): (mse, mae)} of the matching rows, the last one per setting, and the devices of those rows"""
-    out, devices = {}, set()
+def configuration(row):
+    """(backbone, cycle) of a result row; rows of the first version have neither: ("ci", "0")"""
+    args = json.loads(row.get("args") or "{}")
+    return args.get("dn_backbone", "ci"), str(args.get("dn_cycle", 0))
+
+
+def load(path, seed, dn_train, des, device, backbone="", cycle=""):
+    """{(dataset, pred_len): (mse, mae)} of the matching rows, the last one per setting, and the devices and
+    configurations of those rows"""
+    out, devices, configs = {}, set(), set()
     with open(path, newline="") as f:
         for row in csv.DictReader(f, delimiter="\t"):
-            if row["seed"] == str(seed) and row["dn_train"] == dn_train and row["des"] == des and device in ("", row["device"]):
+            config = configuration(row)
+            if row["seed"] == str(seed) and row["dn_train"] == dn_train and row["des"] == des and device in ("", row["device"]) \
+                    and backbone in ("", config[0]) and cycle in ("", config[1]):
                 out[(row["dataset"], int(row["pred_len"]))] = (float(row["mse"]), float(row["mae"]))
                 devices.add(row["device"])
-    return out, devices
+                configs.add(config)
+    return out, devices, configs
 
 
 def table(results, horizons):
@@ -50,12 +64,19 @@ def main():
     parser.add_argument("--dn_train", default="joint")
     parser.add_argument("--des", default="")
     parser.add_argument("--device", default="", help="only the runs on this device (cpu, cuda); needed when the file holds both")
+    parser.add_argument("--backbone", default="", help="only the runs with this --dn_backbone (ci, mixer, mamba)")
+    parser.add_argument("--cycle", default="", help="only the runs with this --dn_cycle (0, 1)")
     parser.add_argument("--readme", action="store_true", help="write the tables into README.md")
     args = parser.parse_args()
-    results, devices = load(args.file, args.seed, args.dn_train, args.des, args.device)
+    results, devices, configs = load(args.file, args.seed, args.dn_train, args.des, args.device, args.backbone, args.cycle)
     if len(devices) > 1:
         sys.exit("{} holds runs on {}: choose one device with --device".format(args.file, " and ".join(sorted(devices))))
-    parts = ["Each cell gives MSE / MAE{}.".format(" (device: {})".format(min(devices)) if devices else "")]
+    if len(configs) > 1:
+        sys.exit("{} holds runs of {}: choose one with --backbone and --cycle".format(
+            args.file, " and ".join("--dn_backbone {} --dn_cycle {}".format(*c) for c in sorted(configs))))
+    about = ["device: {}".format(min(devices))] if devices else []
+    about += ["--dn_backbone {} --dn_cycle {}".format(*min(configs))] if configs else []
+    parts = ["Each cell gives MSE / MAE{}.".format(" ({})".format(", ".join(about)) if about else "")]
     for horizons in (LONG, SHORT):
         t = table(results, horizons)
         if t:

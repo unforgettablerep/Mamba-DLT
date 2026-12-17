@@ -10,9 +10,9 @@ def add_common_args(parser):
     g.add_argument("--pred_len", type=int, default=96, help="forecast horizon")
 
     g = parser.add_argument_group("base forecaster")
-    g.add_argument("--d_model", type=int, default=256, help="width of the hidden layers of the base MLP")
+    g.add_argument("--d_model", type=int, default=256, help="width of the hidden layers of the base MLP and of the mixer tokens")
     g.add_argument("--e_layers", type=int, default=1, help="hidden layers of the base MLP")
-    g.add_argument("--dropout", type=float, default=0.1, help="dropout of the base MLP")
+    g.add_argument("--dropout", type=float, default=0.1, help="dropout of the base MLP, the mixer and the temporal path")
     g.add_argument("--use_norm", type=int, default=1, help="per-window normalisation of the inputs (RevIN without affine; 1 = on)")
 
     g = parser.add_argument_group("training")
