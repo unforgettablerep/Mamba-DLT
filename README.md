@@ -56,8 +56,9 @@ With the defaults (`--dn_backbone mixer --dn_cycle 1`):
 5. **Output.** `y = y0 + g_obs(h) f_obs + g_pred(h) f_pred + cycle`, with per-step gains that start at 1, then the
    window's mean and standard deviation are put back.
 
-`--dn_backbone ci --dn_cycle 0` is the first version of DLTNet, the configuration of the results at the end of this
-file. [Why the model changed](#why-the-model-changed) gives the reasons and the tests behind the new defaults.
+`--dn_backbone ci --dn_cycle 0` is the first version of DLTNet, the configuration of the tables under
+[Results](#results). [Why the model changed](#why-the-model-changed) gives the reasons and the tests behind the new
+defaults.
 
 ## Training
 
@@ -203,7 +204,8 @@ Not finished yet: ETTm1, ETTm2, Weather, ECL, Traffic, Solar, PEMS07.
 
 The first version (a channel-independent base plus the transfer) was ahead of S-Mamba on ETTm1, ETTm2 and Weather. It
 was behind on the datasets with many variables or a strong daily cycle. The table gives GPU runs, mean MSE over the four
-horizons; S-Mamba was trained with the same protocol and seed, with its own settings per dataset:
+horizons; S-Mamba was trained with the same protocol and seed (the runs of the mambadlt repository), with its own settings
+per dataset:
 
 | Dataset | First version | S-Mamba | Gap |
 | --- | ---: | ---: | ---: |
@@ -243,17 +245,34 @@ tokens (`--dn_stats 1`, to show the level) and the time-mark tokens (`--dn_marks
 with the cycle reached a test MSE of 0.780 with both, 0.575 with the marks alone, and 0.517 with neither.
 
 <!-- tests -->
-Tests on one CPU thread (seed 2021, test MSE; first version: `--dn_backbone ci --dn_cycle 0`, from
-`results/results.tsv`, or from `results_gpu.tsv` where marked *):
+Tests on one CPU thread (seed 2021, test MSE). The first version is `--dn_backbone ci --dn_cycle 0`, from
+`results/results.tsv`, or from `results_gpu.tsv` where marked *:
 
 | Setting | First version | `ci` + cycle | `mixer` + cycle (default) | `mamba` + cycle | S-Mamba |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| PEMS08 96 | 0.484 | 0.312 | (running) | | 0.283 |
-| PEMS04 96 | 0.342 | (running) | | | 0.123 |
-| Weather 96 | 0.162* | 0.157 | (running) | (running) | 0.168 |
+| PEMS08 96 | 0.484 | 0.312 | 0.244 † | | 0.282 |
+| PEMS04 96 | 0.342 | 0.220 † | | | 0.123 |
+| Weather 96 | 0.162 * | 0.157 | 0.156 | 0.155 † | 0.168 |
+| ETTm1 96 | 0.314 * | 0.306 | 0.308 | | 0.332 |
 | ETTh1 96 | 0.389 | 0.388 | 0.390 | | 0.389 |
 | ETTh1 720 | 0.546 | 0.547 | 0.517 | 0.513 | 0.511 |
+| ETTh2 96 | 0.311 | | 0.306 | | 0.296 |
 | ETTh2 720 | 0.423 | 0.440 | 0.447 | | 0.433 |
+| Exchange 96 | 0.085 | no cycle | 0.085 | | 0.087 |
+| Exchange 720 | 1.494 | no cycle | 1.692 | | 0.857 |
+
+† The best checkpoint of a run that was still training: PEMS08 after 7 epochs (validation MSE 0.289 and falling), PEMS04
+after 10, Weather after 5 (both had stopped improving).
+
+- **The cycle** gave the largest gain: a third of the error on PEMS at 96 steps, about 3% on Weather and 2% on ETTm1.
+  It made ETTh2 at 720 steps 4% worse.
+- **The mixer** took another 22% off PEMS08 and stayed within 1% of the channel-independent base on Weather, ETTm1 and
+  ETTh1 at 96 steps, as its zero start intends.
+- **Exchange at 720 steps** has 41 validation windows, and the epoch they pick decides the test result: the first
+  version gave 1.494 on CPU and 1.061 on GPU with the same settings. One seed says little there.
+- **The Mamba-2 path** was under 1% better than the mixer where it was tried (Weather 96, ETTh1 720). It costs about
+  three times as much on datasets with many variables, so it is an option, not the default, until the GPU runs compare
+  it on all datasets.
 <!-- /tests -->
 
 ## Using the model in your own code
