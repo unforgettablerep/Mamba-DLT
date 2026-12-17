@@ -1,10 +1,11 @@
 """Benchmark datasets of run.py: reading, splits, standardisation and forecast windows.
 
 The files sit under --data_dir in the layout of Time-Series-Library (scripts/download_data.sh fetches them; a file
-directly in --data_dir is found too). Splits by rows: ETT 12 / 4 / 4 months; Weather, ECL, Traffic, Exchange and
-Solar 7:1:2; PEMS 6:2:2. The validation and test splits start seq_len rows early: the look-back of their first window,
-so every step of a split is a forecast target once. Every variable is standardised with the mean and standard deviation
-of the training split, and the metrics are reported on that scale (as the S-Mamba and iTransformer benchmarks do).
+directly in --data_dir is found too). The protocol is that of the iTransformer and S-Mamba loaders. Splits by rows:
+ETT 12 / 4 / 4 months; Weather, ECL, Traffic, Exchange and Solar 7:1:2; PEMS 6:2:2. The validation and test splits
+start seq_len rows early, the look-back of their first window, except on PEMS, whose windows lie inside each split.
+Every variable is standardised with the mean and standard deviation of the training split, and the metrics are
+reported on that scale.
 """
 import os
 import warnings
@@ -65,8 +66,9 @@ def split_spans(rule, n, seq_len):
         ends = [12 * month, 16 * month, 20 * month]
     elif rule == "ratio_712":
         ends = [int(n * 0.7), n - int(n * 0.2), n]
-    elif rule == "ratio_622":
+    elif rule == "ratio_622":                          # PEMS: the windows of every split lie inside it
         ends = [int(0.6 * n), int(0.8 * n), n]
+        return [(0, ends[0]), (ends[0], ends[1]), (ends[1], ends[2])]
     else:
         raise ValueError("unknown split rule {}".format(rule))
     return [(0, ends[0]), (ends[0] - seq_len, ends[1]), (ends[1] - seq_len, ends[2])]

@@ -81,8 +81,9 @@ kept.
 | PEMS07 | 883 | 28,224 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 |
 | PEMS08 | 170 | 17,856 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 |
 
-- **Splits and windows.** The validation and test windows take their look-back from the split before, so every step
-  of a split is a target once. Every window is used: training drops only the last incomplete batch.
+- **Splits and windows.** The protocol is that of the iTransformer and S-Mamba loaders. The validation and test windows
+  take their look-back from the split before; on PEMS they lie inside each split. Every window is used: training
+  drops only the last incomplete batch.
 - **Scaling.** Values are standardised per variable with the statistics of the training split. MSE and MAE are reported
   on that scale.
 - **PEMS.** The PEMS files give traffic flow, feature 0 of the `.npz` files.
