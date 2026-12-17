@@ -4,8 +4,10 @@
     python scripts/results_table.py --readme          also write them into README.md, between <!-- results --> and
                                                       <!-- /results -->
     python scripts/results_table.py --seed 2022 --dn_train twostage --file other.tsv
+    python scripts/results_table.py --file results/results_gpu.tsv --device cuda
 
-Reads the result rows; for a setting run more than once, the last row counts. Writes README.md only with --readme.
+Reads the result rows; for a setting run more than once, the last row counts. Results of different devices are not
+mixed: a file with runs on more than one device needs --device. Writes README.md only with --readme.
 """
 import argparse
 import csv
@@ -18,14 +20,15 @@ sys.path.insert(0, ROOT)
 from src.data_provider.data_loader import DATASETS, LONG, SHORT
 
 
-def load(path, seed, dn_train, des):
-    """{(dataset, pred_len): (mse, mae)} of the matching rows, the last one per setting"""
-    out = {}
+def load(path, seed, dn_train, des, device):
+    """{(dataset, pred_len): (mse, mae)} of the matching rows, the last one per setting, and the devices of those rows"""
+    out, devices = {}, set()
     with open(path, newline="") as f:
         for row in csv.DictReader(f, delimiter="\t"):
-            if row["seed"] == str(seed) and row["dn_train"] == dn_train and row["des"] == des:
+            if row["seed"] == str(seed) and row["dn_train"] == dn_train and row["des"] == des and device in ("", row["device"]):
                 out[(row["dataset"], int(row["pred_len"]))] = (float(row["mse"]), float(row["mae"]))
-    return out
+                devices.add(row["device"])
+    return out, devices
 
 
 def table(results, horizons):
@@ -46,10 +49,13 @@ def main():
     parser.add_argument("--seed", type=int, default=2021)
     parser.add_argument("--dn_train", default="joint")
     parser.add_argument("--des", default="")
+    parser.add_argument("--device", default="", help="only the runs on this device (cpu, cuda); needed when the file holds both")
     parser.add_argument("--readme", action="store_true", help="write the tables into README.md")
     args = parser.parse_args()
-    results = load(args.file, args.seed, args.dn_train, args.des)
-    parts = ["Each cell gives MSE / MAE."]
+    results, devices = load(args.file, args.seed, args.dn_train, args.des, args.device)
+    if len(devices) > 1:
+        sys.exit("{} holds runs on {}: choose one device with --device".format(args.file, " and ".join(sorted(devices))))
+    parts = ["Each cell gives MSE / MAE{}.".format(" (device: {})".format(min(devices)) if devices else "")]
     for horizons in (LONG, SHORT):
         t = table(results, horizons)
         if t:

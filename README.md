@@ -65,6 +65,19 @@ validation window, and the best checkpoint is tested. The configuration is the s
 The result row then also has the test metrics of the base (`stage1_mse`, `stage1_mae`) and whether the transfer was
 kept.
 
+### On a GPU
+
+`--device auto` (the default) trains on CUDA when PyTorch sees a GPU, and `--device cuda` stops if it does not. GPU runs
+are not bit-identical to CPU runs, so give them a result file of their own:
+
+```bash
+export ARGS="--device cuda --result_file results/results_gpu.tsv"   # read by scripts/train.sh
+bash scripts/train.sh ECL                                  # one dataset at its horizons
+CUDA_VISIBLE_DEVICES=1 bash scripts/train.sh Traffic       # on another card
+bash scripts/train_all.sh                                  # every dataset
+python scripts/results_table.py --file results/results_gpu.tsv
+```
+
 ## Datasets
 
 | Dataset | Variables | Steps | Interval | Split (train : val : test) | Horizons |
@@ -116,11 +129,11 @@ Seed 2021, look-back 96, the configuration above, one CPU thread per run. The ta
 standardised scale. `python scripts/results_table.py --readme` rebuilds them from `results/results.tsv`.
 
 <!-- results -->
-Each cell gives MSE / MAE.
+Each cell gives MSE / MAE (device: cpu).
 
 | Dataset | 12 | 24 | 48 | 96 | Mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| PEMS08 | 0.083 / 0.188 |  |  |  |  |
+| PEMS08 | 0.083 / 0.188 | 0.127 / 0.235 | 0.243 / 0.327 |  |  |
 
 Not finished yet: ETTh1, ETTh2, ETTm1, ETTm2, Weather, ECL, Traffic, Exchange, Solar, PEMS03, PEMS04, PEMS07, PEMS08.
 <!-- /results -->
@@ -159,7 +172,7 @@ loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: +
 | `run.py` | train, validate and test one setting; writes the result row |
 | `scripts/download_data.sh` | fetch the datasets into `data/` |
 | `scripts/train.sh`, `scripts/train_all.sh` | one dataset at its horizons; every dataset |
-| `scripts/results_table.py` | the tables of `results/results.tsv` (`--readme`: into this file) |
+| `scripts/results_table.py` | the tables of `results/results.tsv` (`--readme`: into this file; `--file`, `--device`: other runs) |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
 | `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |
 | `src/layers/DLT_layers.py` | the neighbour selection (`select_neighbours`) |
