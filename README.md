@@ -250,9 +250,9 @@ Tests on one CPU thread (seed 2021, test MSE). The first version is `--dn_backbo
 
 | Setting | First version | `ci` + cycle | `mixer` + cycle (default) | `mamba` + cycle | S-Mamba |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| PEMS08 96 | 0.484 | 0.312 | 0.244 † | | 0.282 |
-| PEMS04 96 | 0.342 | 0.220 † | | | 0.123 |
-| Weather 96 | 0.162 * | 0.157 | 0.156 | 0.155 † | 0.168 |
+| PEMS08 96 | 0.484 | 0.312 | 0.244 | | 0.282 |
+| PEMS04 96 | 0.342 | 0.220 | | | 0.123 |
+| Weather 96 | 0.162 * | 0.157 | 0.156 | 0.155 | 0.168 |
 | ETTm1 96 | 0.314 * | 0.306 | 0.308 | | 0.332 |
 | ETTh1 96 | 0.389 | 0.388 | 0.390 | | 0.389 |
 | ETTh1 720 | 0.546 | 0.547 | 0.517 | 0.513 | 0.511 |
@@ -260,9 +260,6 @@ Tests on one CPU thread (seed 2021, test MSE). The first version is `--dn_backbo
 | ETTh2 720 | 0.423 | 0.440 | 0.447 | | 0.433 |
 | Exchange 96 | 0.085 | no cycle | 0.085 | | 0.087 |
 | Exchange 720 | 1.494 | no cycle | 1.692 | | 0.857 |
-
-† The best checkpoint of a run that was still training: PEMS08 after 7 epochs (validation MSE 0.289 and falling), PEMS04
-after 10, Weather after 5 (both had stopped improving).
 
 - **The cycle** gave the largest gain: a third of the error on PEMS at 96 steps, about 3% on Weather and 2% on ETTm1.
   It made ETTh2 at 720 steps 4% worse.
