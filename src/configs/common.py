@@ -19,6 +19,11 @@ def add_common_args(parser):
     g.add_argument("--seed", type=int, default=2021, help="seed of Python, NumPy and PyTorch")
     g.add_argument("--learning_rate", type=float, default=3e-3, help="Adam learning rate")
     g.add_argument("--lradj", type=str, default="type1", choices=["type1", "constant"], help="type1: halve the learning rate after every epoch")
+    g.add_argument("--val_steps", type=int, default=50,
+                   help="N > 0: validate also every N training steps inside an epoch and keep the best checkpoint (the patience stays "
+                        "in epochs); 0: once per epoch")
+    g.add_argument("--warmup", type=int, default=1,
+                   help="1: the learning rate rises linearly from 0 over the first epoch, and the schedule of --lradj starts an epoch later; 0: off")
     g.add_argument("--batch_size", type=int, default=32, help="training and validation batch size")
     g.add_argument("--test_batch_size", type=int, default=0, help="test batch size (0: --batch_size)")
     g.add_argument("--train_epochs", type=int, default=20, help="most training epochs")

@@ -1,9 +1,14 @@
 # DLTNet
 
 DLTNet is a multivariate long-term forecaster that predicts every variable from its own window, its neighbours and
-their lags. A learnable cycle per variable carries the periodic part. A channel-independent base, with a neighbour
-mixer as a channel-dependent correction, forecasts the rest. A forward lead-lag transfer then corrects that forecast
-with the movements of the variable's neighbours at their lags. A Mamba-2 temporal path is optional
+their lags. It starts from a linear forecaster fitted in closed form on the training split: a cycle per variable and a
+linear map of the window. On top of it, three learned corrections add what that forecaster misses:
+
+- an MLP of the window;
+- a neighbour mixer, in which every variable attends to its neighbours, with their lags;
+- a forward lead-lag transfer, which moves every variable as its neighbours moved, at their lags.
+
+The corrections start at zero, so training starts from the closed-form forecaster. A Mamba-2 temporal path is optional
 (`--dn_backbone mamba`). This repository holds the model and its full training pipeline on the standard benchmarks:
 ETT, Weather, ECL, Traffic, Exchange, Solar and PEMS.
 
@@ -24,41 +29,55 @@ Each run prints its test MSE and MAE and keeps its best checkpoint in `checkpoin
 
 ## The model
 
-With the defaults (`--dn_backbone mixer --dn_cycle 1`):
+With the defaults:
 
-1. **Cycle.** Each input window is normalised per variable (RevIN without affine). Every variable has a learnable
-   cycle, one period of the dataset long (`W` steps, table of the datasets). It is aligned with the phase of the window
-   and taken out of it, and the model forecasts the rest. The cycle is added back to the forecast at the end (residual
-   cycle forecasting, as in CycleNet).
-2. **Base.** A linear map of the window plus an MLP, both shared by the variables (channel-independent), give the base
-   forecast `y0`. The neighbour mixer adds a channel-dependent correction to it. The mixer's output layer starts at
-   zero, so training starts from the channel-independent model.
-   - Every variable is a token: the embedding of its window plus the embedding of its cycle at the phase of the window
-     (the periodic query of TQNet: which variable, at which point of its cycle).
-   - In each of 2 blocks a variable attends to itself, its `k` neighbours and a core token (the attention-weighted mean
-     of all variables), then passes a feed-forward layer. The key and value of a neighbour carry an embedding of the
-     bucket of its peak lag (0, 1, 2-3, 4-7, ..., up to `L`), as in the delay-aware attention of DeMa.
-   - `--dn_backbone mamba` also gives every token temporal features: its window cut into patches of 8 steps, through a
-     bidirectional Mamba-2 (SSD) block (`src/layers/DLTNet_mamba.py`).
-   - `--dn_backbone ci` leaves the mixer out: the base is channel-independent.
-3. **Neighbours.** Every variable gets `k` source variables: those with the largest `|CCF|` over lags `0..L` of the
+1. **Normalisation.** Each input window is normalised per variable (RevIN without affine), on every dataset;
+   [Normalisation](#normalisation) gives the reasons.
+2. **Anchor.** Before training, `prepare` fits a linear forecaster on the training split in closed form
+   (`src/layers/DLTNet_anchor.py`):
+   - **Cycle.** The cycle of a variable is the mean of its standardised training values at every phase of the
+     dataset's period (`W` steps, table of the datasets). It is taken out of the window before the normalisation and
+     added back to the forecast at the end: residual cycle forecasting, as in CycleNet, with the cycle computed instead
+     of learned.
+   - **Linear map.** A ridge regression from the normalised window to the normalised horizon, both without the cycle,
+     shared by the variables and fitted on every training window. Each window is weighted by its variance, so that the
+     fit minimises the MSE on the standardised scale; the ridge is 1e-4 times the mean diagonal of the Gram matrix.
+
+   The cycle and the linear map stay fixed in training (`--dn_anchor_lr 0`).
+3. **Corrections.** Three learned parts add to the anchor's forecast. Each starts at zero (its output layer or its
+   coefficients), so the untrained model is the anchor:
+   - **MLP.** An MLP of the window with one hidden layer of `--d_model` units, shared by the variables
+     (channel-independent).
+   - **Neighbour mixer** (channel-dependent):
+     - Every variable is a token: the embedding of its window plus the embedding of its cycle at the phase of the
+       window (the periodic query of TQNet: which variable, at which point of its cycle).
+     - In each of 2 blocks a variable attends to itself, its `k` neighbours and a core token (the attention-weighted
+       mean of all variables), then passes a feed-forward layer. The key and value of a neighbour carry an embedding of
+       the bucket of its peak lag (0, 1, 2-3, 4-7, ..., up to `L`), as in the delay-aware attention of DeMa.
+     - `--dn_backbone mamba` also gives every token temporal features: its window cut into patches of 8 steps, through
+       a bidirectional Mamba-2 (SSD) block (`src/layers/DLTNet_mamba.py`). `--dn_backbone ci` leaves the mixer out.
+
+     The anchor, the MLP and the mixer give the base forecast `y0`.
+   - **Forward lead-lag transfer.** A source `j` at lag `tau` moves its target `i` from the last observed step `T - 1`
+     to `T - 1 + h` as `j` moved over the same span shifted by `tau`:
+
+     `f_i(h) = sum_j sum_tau K_ij(tau) [x_j(T - 1 + h - tau) - x_j(T - 1 - tau)]`,  `h = 1..H`,
+
+     where `x_j` is the window of `j` continued by its base forecast. The change splits at `T - 1` into an observed part
+     `f_obs` (the window held at its last value) and a predicted part `f_pred` (the base forecast). The kernels
+     `K_ij(tau) = sum_r alpha_ijr phi_r(tau)` sit on learned lag kernels with onsets 0, 1, 2, 4, ... up to `L` (0 to 32
+     for `L` = 48). The coefficients are input-dependent: `alpha_ij (1 + tanh(MLP([s_i || s_j])))`, with `s` a summary
+     of each window.
+4. **Neighbours.** Every variable gets `k` source variables: those with the largest `|CCF|` over lags `0..L` of the
    first differences on the training split, each with the lag of its peak. The mixer and the transfer share them.
-4. **Forward lead-lag transfer.** A source `j` at lag `tau` moves its target `i` from the last observed step `T - 1` to
-   `T - 1 + h` as `j` moved over the same span shifted by `tau`:
+5. **Output.** `y = y0 + g_obs(h) f_obs + g_pred(h) f_pred`, with per-step gains that start at 1. The window's mean and
+   standard deviation are then put back, and the cycle is added.
 
-   `f_i(h) = sum_j sum_tau K_ij(tau) [x_j(T - 1 + h - tau) - x_j(T - 1 - tau)]`,  `h = 1..H`,
-
-   where `x_j` is the window of `j` (without its cycle) continued by its base forecast. The change splits at `T - 1`
-   into an observed part `f_obs` (the window held at its last value) and a predicted part `f_pred` (the base forecast).
-   The kernels `K_ij(tau) = sum_r alpha_ijr phi_r(tau)` sit on learned lag kernels with onsets 0, 1, 2, 4, ... up to
-   `L` (0 to 32 for `L` = 48). The coefficients are input-dependent: `alpha_ij (1 + tanh(MLP([s_i || s_j])))`, with
-   `s` a summary of each window.
-5. **Output.** `y = y0 + g_obs(h) f_obs + g_pred(h) f_pred + cycle`, with per-step gains that start at 1, then the
-   window's mean and standard deviation are put back.
-
-`--dn_backbone ci --dn_cycle 0` is the first version of DLTNet, the configuration of the tables under
-[Results](#results). [Why the model changed](#why-the-model-changed) gives the reasons and the tests behind the new
-defaults.
+`--dn_anchor none` gives the second version of DLTNet. Its cycle is learned from zero in the normalised window (as in
+CycleNet), and its linear map and corrections are trained from PyTorch's initialisation; add `--warmup 0 --val_steps 0`
+for its training. `--dn_anchor none --dn_backbone ci --dn_cycle 0 --warmup 0 --val_steps 0` is the first version, the
+configuration of the tables under [Results](#results). [Why the model changed](#why-the-model-changed) gives the reasons
+and the tests behind the defaults.
 
 ## Training
 
@@ -68,20 +87,32 @@ The loss is `(1 - a) MSE + a L_lag + dn_aux MSE(y0)`:
   the target. It is taken over the selected pairs and the horizon steps `t >= tau_ij`, with `a = 0.5` (`--lag_loss`).
 - The last term keeps the base forecast a forecast of its own (`--dn_aux 0.5`).
 
-Adam runs at 3e-3, halved after every epoch, for at most 20 epochs. Early stopping (patience 3) uses the MSE over every
-validation window, and the best checkpoint is tested. The configuration is the same on every dataset:
+Adam runs at 3e-3 for at most 20 epochs. The rate rises linearly from 0 over the first epoch (`--warmup 1`), stays at
+3e-3 for two epochs, and is then halved after every epoch. The MSE over every validation window is checked every 50
+training steps and after every epoch (`--val_steps 50`). The best checkpoint is tested, and training stops after 3
+epochs without a better one. Every run first prints the anchor's validation MSE as epoch 0. The anchor is not a
+checkpoint: the tested model always holds its trained corrections, the neighbours and their lags with them. The
+configuration is the same on every dataset:
 
 | Setting | Value | Setting | Value |
 | --- | --- | --- | --- |
 | look-back `--seq_len` | 96 | base MLP `--d_model`, `--e_layers`, `--dropout` | 256, 1, 0.1 |
 | batch `--batch_size` | 32 | neighbours `--dlt_k`, largest lag `--dlt_L` | 8 (at most all others), 48 |
-| learning rate | 3e-3, halved every epoch | `--lag_loss`, `--dn_aux` | 0.5, 0.5 |
-| epochs, patience | 20, 3 | seed | 2021 |
+| learning rate | 3e-3: warm-up over the first epoch, halved from the fourth | `--lag_loss`, `--dn_aux` | 0.5, 0.5 |
+| epochs, patience | 20, 3 | validation `--val_steps` | every 50 steps and every epoch |
+| normalisation `--use_norm` | 1 (RevIN) | anchor `--dn_anchor`, `--dn_anchor_lr` | `probe`, 0 (fixed) |
 | base `--dn_backbone` | `mixer` | mixer `--dn_blocks`, `--dn_heads`, token width | 2, 4, `--d_model` |
 | cycle `--dn_cycle` | 1 (length: the dataset's period) | window statistics, time marks in the mixer | off |
+| seed | 2021 | | |
 
 The cycle length is a property of the data, not a setting tuned per dataset: one day in steps, or one week for the
 hourly ECL and Traffic, as in CycleNet and TQNet. Exchange (daily rates) has no cycle.
+
+The warm-up and the checks inside an epoch keep the corrections from overshooting on the small datasets. There the
+anchor is already a strong forecaster, and one epoch at the full rate took the corrections past their best: on ETTh2 at
+96 steps the validation MSE rose from 0.206 (the anchor) to 0.220 after the first epoch. With the warm-up, the check
+after 50 steps finds 0.202. On PEMS08 the validation MSE keeps falling for several epochs, and the checks change little
+there. [Why the model changed](#why-the-model-changed) has the numbers.
 
 `--dn_train twostage` is an optional validation guard:
 
@@ -98,23 +129,60 @@ kept.
 are not bit-identical to CPU runs, so give them a result file of their own:
 
 ```bash
-export ARGS="--device cuda --result_file results/results_gpu_v2.tsv"   # read by scripts/train.sh
+export ARGS="--device cuda --result_file results/results_gpu_v3.tsv"   # read by scripts/train.sh
 bash scripts/train.sh PEMS04                               # one dataset at its horizons
 CUDA_VISIBLE_DEVICES=1 bash scripts/train.sh Traffic       # on another card
 bash scripts/train_all.sh                                  # every dataset
-python scripts/results_table.py --file results/results_gpu_v2.tsv
+python scripts/results_table.py --file results/results_gpu_v3.tsv
 ```
 
 Variants go into the same file under their own label (`--des`), and the table takes the label:
 
 ```bash
-ARGS="--device cuda --result_file results/results_gpu_v2.tsv --des mamba --dn_backbone mamba" bash scripts/train_all.sh
-ARGS="--device cuda --result_file results/results_gpu_v2.tsv --des ci_cycle --dn_backbone ci" bash scripts/train_all.sh
-ARGS="--device cuda --result_file results/results_gpu_v2.tsv --des v1 --dn_backbone ci --dn_cycle 0" bash scripts/train_all.sh
-python scripts/results_table.py --file results/results_gpu_v2.tsv --des mamba
+R="--device cuda --result_file results/results_gpu_v3.tsv"
+ARGS="$R --des v2 --dn_anchor none --warmup 0 --val_steps 0" bash scripts/train_all.sh    # the second version
+ARGS="$R --des nonorm --use_norm 0" bash scripts/train.sh PEMS04     # the baselines' choice on PEMS03/04/07, not the method
+ARGS="$R --des mamba --dn_backbone mamba" bash scripts/train_all.sh  # the Mamba-2 temporal path
+python scripts/results_table.py --file results/results_gpu_v3.tsv --des v2
 ```
 
-`results_gpu.tsv` at the repository root holds the GPU runs of the first version (`--dn_backbone ci --dn_cycle 0`).
+`results_gpu.tsv` at the repository root holds the GPU runs of the first version.
+
+## Normalisation
+
+Without a window normalisation, a linear map can pull the level of a window back toward the cycle. With RevIN it carries
+the level of the window forward. The anchor shows in closed form which of the two the data prefer. The table gives the
+validation MSE of the anchor with RevIN and without normalisation (`--use_norm 0`, which also fits the anchor without
+it), at the shortest and the longest horizon:
+
+| Dataset | Horizon | RevIN | none | Change | Horizon | RevIN | none | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ETTh1 | 96 | 0.689 | 0.651 | -5.5% | 720 | 1.536 | 1.246 | -18.9% |
+| ETTh2 | 96 | 0.206 | 0.232 | +12.6% | 720 | 0.594 | 0.674 | +13.5% |
+| ETTm1 | 96 | 0.393 | 0.380 | -3.3% | 720 | 0.971 | 0.845 | -13.0% |
+| ETTm2 | 96 | 0.119 | 0.125 | +5.0% | 720 | 0.281 | 0.344 | +22.4% |
+| Weather | 96 | 0.436 | 0.416 | -4.6% | 720 | 0.723 | 0.619 | -14.4% |
+| Exchange | 96 | 0.129 | 0.169 | +31.0% | 720 | 1.087 | 3.300 | +203.6% |
+| Solar | 96 | 0.165 | 0.148 | -10.3% | 720 | 0.192 | 0.160 | -16.7% |
+| ECL | 96 | 0.116 | 0.115 | -0.9% | | | | |
+| PEMS03 | 12 | 0.072 | 0.070 | -2.8% | 96 | 0.197 | 0.164 | -16.8% |
+| PEMS04 | | | | | 96 | 0.195 | 0.166 | -14.9% |
+| PEMS08 | 12 | 0.091 | 0.092 | +1.1% | 96 | 0.342 | 0.318 | -7.0% |
+
+Without normalisation the validation MSE is lower on most datasets: PEMS, Solar, Weather, ETTh1 and ETTm1. It is much
+higher where the level drifts away from that of the training split: ETTh2, ETTm2 and Exchange, up to three times at 720
+steps. Over these 20 settings, dropping the normalisation changes the validation MSE by +8.0% on average (+2.5% in the
+geometric mean). The mean rests on Exchange at 720 steps: without it the change would be -2.3%. DLTNet keeps RevIN on
+every dataset: it gives up a few percent where the level holds and never fails where it drifts. The training split does
+not tell the two groups apart: an anchor fitted on the first part of the split and scored on its last part (holdouts
+of the last 20, 30 or 50%, or forward chaining) is better without normalisation on ETTh2, ETTm2 and Exchange too.
+
+The baselines choose the normalisation per dataset. TQNet runs PEMS03, PEMS04 and PEMS07 without RevIN
+([its scripts](https://github.com/ACAT-SCUT/TQNet)), and the S-Mamba runs of the mambadlt repository used no
+normalisation on PEMS04 and PEMS07. `--use_norm 0` does the same here, but a choice per dataset is not a configuration
+of the method, and the tables do not use it. The choice matters most on PEMS. On PEMS04 at 96 steps, the second version
+reached a validation MSE of 0.187 with RevIN. A channel-independent model with the cycle and without normalisation
+reached 0.127 (test MSE 0.136; S-Mamba 0.123).
 
 ## Datasets
 
@@ -165,23 +233,33 @@ python scripts/results_table.py --file results/results_gpu_v2.tsv --des mamba
 | `--dlt_dyn_dim` | 16 | size of the window summary of the input-dependent coefficients |
 | `--dlt_ccf_len` | 8000 | most recent training steps used to select the neighbours |
 | `--dlt_neighbours` | `ccf` | `ccf` (top-k), `random` (k random sources, seeded by `--seed`), `all` |
+| `--use_norm` | 1 | per-window normalisation (RevIN without affine); 0: none, for the anchor too ([Normalisation](#normalisation)) |
+| `--dn_anchor` | `probe` | `probe`: start from the closed-form anchor; `none`: start as the second version (cycle and linear map learned from scratch) |
+| `--dn_anchor_lr` | 0 | learning rate of the anchor's cycle and linear map, a multiple of `--learning_rate` (0: fixed) |
+| `--warmup` | 1 | the learning rate rises linearly from 0 over the first epoch (0: off) |
+| `--val_steps` | 50 | also validate every N training steps (0: after every epoch only); the patience stays in epochs |
+| `--dn_lead` | 0 | lead segments: the last `tau` values of a neighbour (the horizon steps it leads) in its key and value in the mixer |
+| `--dn_cores` | 1 | core tokens of the mixer (attention-weighted means of all variables) |
+| `--dn_mixer_lags` | 1 | 0 (a control): the mixer ignores the peak lags of the neighbours |
 | `--dn_backbone` | `mixer` | `mixer` (channel-independent base plus the neighbour mixer), `mamba` (the mixer with the Mamba-2 temporal path), `ci` (channel-independent base alone) |
 | `--dn_cycle` | 1 | the learnable cycle of every variable (0: off) |
 | `--dn_blocks`, `--dn_heads`, `--dn_ff` | 2, 4, 0 | mixer blocks, attention heads, feed-forward width (0: `--d_model`) |
-| `--dn_stats` | 0 | window mean and log standard deviation in the mixer tokens |
+| `--dn_stats` | 0 | window mean, log standard deviation and level (where the cycle lies in the normalised window) in the mixer tokens |
 | `--dn_marks` | 0 | time-mark tokens in the mixer (datasets with time stamps) |
 | `--dn_patch`, `--dn_tdim`, `--dn_tblocks`, `--dn_state` | 8, 64, 1, 16 | temporal path of `mamba`: patch length, token width, bidirectional Mamba-2 blocks, state size |
 
 ## Results
 
-These are the results of the first version of DLTNet (`--dn_backbone ci --dn_cycle 0`): seed 2021, look-back 96, one
-CPU thread per run. The tables give the test MSE and MAE on the standardised scale.
-`python scripts/results_table.py --readme` rebuilds them from `results/results.tsv`. The GPU runs of the same version,
-all 13 datasets, are in `results_gpu.tsv` (`python scripts/results_table.py --file results_gpu.tsv`). The full benchmark
-of the current defaults is still to be run ([On a GPU](#on-a-gpu)).
+These are the results of the first version of DLTNet (`--dn_backbone ci --dn_cycle 0 --dn_anchor none`, trained with
+`--warmup 0 --val_steps 0`): seed 2021, look-back 96, one CPU thread per run. The tables give the test MSE and MAE on
+the standardised scale. `python scripts/results_table.py --readme` rebuilds them from `results/results.tsv`. The GPU
+runs of the same version, all 13 datasets, are in `results_gpu.tsv` (`python scripts/results_table.py --file
+results_gpu.tsv`). The full benchmark of the third version (the defaults) is still to be run ([On a
+GPU](#on-a-gpu)); [From the second to the third version](#from-the-second-to-the-third-version) has its tests on one
+CPU thread.
 
 <!-- results -->
-Each cell gives MSE / MAE (device: cpu).
+Each cell gives MSE / MAE (device: cpu, --dn_backbone ci --dn_cycle 0 --dn_anchor none).
 
 | Dataset | 96 | 192 | 336 | 720 | Mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -201,6 +279,8 @@ Not finished yet: ETTm1, ETTm2, Weather, ECL, Traffic, Solar, PEMS07.
 <!-- /results -->
 
 ## Why the model changed
+
+### From the first to the second version
 
 The first version (a channel-independent base plus the transfer) was ahead of S-Mamba on ETTm1, ETTm2 and Weather. It
 was behind on the datasets with many variables or a strong daily cycle. The table gives GPU runs, mean MSE over the four
@@ -240,13 +320,13 @@ Recent work (2024 to 2026) suggested these changes:
 | [iTransformer](https://arxiv.org/abs/2310.06625), [S-Mamba](https://arxiv.org/abs/2403.11144) | variate tokens | the mixer's tokens |
 | [Mamba-2](https://arxiv.org/abs/2405.21060) | SSD: a selective state space with a scalar decay per head, and its quadratic dual form | `SSD` in `src/layers/DLTNet_mamba.py` |
 
-Two further ideas were tried in the mixer and left off by default: the window mean and log standard deviation in the
-tokens (`--dn_stats 1`, to show the level) and the time-mark tokens (`--dn_marks 1`). On ETTh1 at 720 steps the mixer
-with the cycle reached a test MSE of 0.780 with both, 0.575 with the marks alone, and 0.517 with neither.
+Two further ideas were tried in the mixer of the second version and left off: the window mean and log standard
+deviation in the tokens (`--dn_stats 1`, to show the level) and the time-mark tokens (`--dn_marks 1`). On ETTh1 at 720
+steps the mixer with the cycle reached a test MSE of 0.780 with both, 0.575 with the marks alone, and 0.517 with
+neither. (That choice went by the test split; the third version decides by the validation split only.)
 
-<!-- tests -->
-Tests on one CPU thread (seed 2021, test MSE). The first version is `--dn_backbone ci --dn_cycle 0`, from
-`results/results.tsv`, or from `results_gpu.tsv` where marked *:
+Tests of the second version on one CPU thread (seed 2021, test MSE). The first version is `--dn_backbone ci --dn_cycle
+0`, from `results/results.tsv`, or from `results_gpu.tsv` where marked *:
 
 | Setting | First version | `ci` + cycle | `mixer` + cycle (default) | `mamba` + cycle | S-Mamba |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -273,6 +353,87 @@ Tests on one CPU thread (seed 2021, test MSE). The first version is `--dn_backbo
 - **The Mamba-2 path** was under 1% better than the mixer where it was tried (Weather 96, ETTh1 720). It costs about
   three times as much on datasets with many variables, so it is an option, not the default, until the GPU runs compare
   it on all datasets.
+
+### From the second to the third version
+
+The second version (the mixer and a learned cycle, trained from PyTorch's initialisation) still lost to a plain linear
+forecaster on part of ETT. Fitted in closed form on the training split, the linear map with the cycle (the anchor) had a
+lower validation MSE than the trained second version:
+
+- ETTh2 at 96 steps: 0.206 against 0.225;
+- ETTh2 at 720 steps: 0.594 against 0.681;
+- ETTh1 at 720 steps: 1.536 against 1.621.
+
+Its corrections fitted patterns of the training split that the validation split does not share. The third version
+therefore starts from the anchor and trains only the corrections, which start at zero. Every step was kept for its mean
+change of the validation MSE against the anchor. The runs used one CPU thread and seed 2021; Exchange at 720 steps has
+only 41 validation windows:
+
+| Setting | Anchor | Corrections from zero, fixed anchor | + warm-up | + checks every 50 steps (defaults) |
+| --- | ---: | ---: | ---: | ---: |
+| ETTh1 96 | 0.689 | +1.5% | +0.5% | -3.0% |
+| ETTh1 720 | 1.536 | -0.7% | +1.4% | +0.1% |
+| ETTh2 96 | 0.206 | +6.8% | +5.2% | -2.0% |
+| ETTh2 720 | 0.594 | +5.6% | +5.8% | +4.0% |
+| Exchange 720 | 1.087 | +23.0% | -7.2% | +2.1% |
+| Mean | | +7.2% | +1.1% | +0.2% |
+
+- **A fixed anchor.** Training the anchor's cycle and linear map with the rest made the validation MSE worse in every
+  pair that was run: ETTh2 at 96 steps (+6.1% against +4.7% with the anchor fixed), ETTh2 at 720 steps (+8.1% against
+  +7.0%), ETTh1 at 720 steps (+1.3% against +0.1%) and PEMS08 at 96 steps (0.272 against 0.264 after two epochs).
+- **The warm-up.** Adam takes steps of about the learning rate from the first batch on, so the corrections, starting at
+  zero, jumped in the first epoch. The warm-up keeps the first steps small.
+- **Checks inside an epoch.** On ETTh1 and ETTh2 the best checkpoint comes after 50 to 100 steps of the first epoch,
+  and on ETTm2 after 200. On Exchange it comes at the end of the first or third epoch, on ETTm1 in the fifth, and on
+  PEMS08 the validation MSE still falls after six epochs.
+
+<!-- tests -->
+Tests of the third version (the defaults) on one CPU thread, seed 2021. The validation MSE decided every step; the
+test MSE is shown for reference. Validation MSE of the anchor alone (epoch 0) and of the tested checkpoint:
+
+| Setting | Anchor | Third version | Change | Best checkpoint |
+| --- | ---: | ---: | ---: | --- |
+| ETTh1 96 | 0.689 | 0.668 | -3.0% | epoch 1, step 100 |
+| ETTh1 720 | 1.536 | 1.537 | +0.1% | epoch 1, step 50 |
+| ETTh2 96 | 0.206 | 0.202 | -2.0% | epoch 1, step 50 |
+| ETTh2 720 | 0.594 | 0.618 | +4.0% | epoch 1, step 50 |
+| ETTm1 96 | 0.393 | 0.359 | -8.7% | epoch 5, step 900 |
+| ETTm2 96 | 0.119 | 0.117 | -2.1% | epoch 1, step 200 |
+| Exchange 96 | 0.129 | 0.125 | -3.2% | epoch 1 |
+| Exchange 720 | 1.087 | 1.110 | +2.1% | epoch 3 |
+| PEMS08 96 † | 0.342 | 0.238 | -30.4% | epoch 5 |
+
+Test MSE of the anchor alone (`--train_epochs 0`), of the third version and of the earlier runs:
+
+| Setting | Anchor | Third version | Change | Second version | S-Mamba |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ETTh1 96 | 0.372 | 0.383 | +3.2% | 0.390 | 0.389 |
+| ETTh1 720 | 0.456 | 0.472 | +3.5% | 0.517 | 0.511 |
+| ETTh2 96 | 0.285 | 0.298 | +4.6% | 0.306 | 0.296 |
+| ETTh2 720 | 0.416 | 0.414 | -0.6% | 0.447 | 0.433 |
+| ETTm1 96 | 0.336 | 0.303 | -9.8% | 0.308 | 0.332 |
+| ETTm2 96 | 0.170 | 0.167 | -2.0% |  | 0.179 |
+| Exchange 96 | 0.081 | 0.083 | +1.4% | 0.085 | 0.087 |
+| Exchange 720 | 0.836 | 1.588 | +89.9% | 1.692 | 0.857 |
+| PEMS08 96 † | 0.323 | 0.201 | -37.8% | 0.244 | 0.282 |
+
+† At most six epochs (`--train_epochs 6`), with the validation MSE still falling, and checks after every epoch only
+(`--val_steps 0`).
+
+- **Where the anchor is hard to beat.** On ETTh1 and ETTh2 the best checkpoints come after 50 to 100 steps, and the
+  test MSE stays within 5% of the anchor's (-0.6% to +4.6%). The validation split picks these checkpoints; on the test
+  split the anchor alone would have been better on three of the four settings. Even so, the third version is ahead of
+  the second version on all four, and of S-Mamba on all but ETTh2 at 96 steps (0.298 against 0.296).
+- **Where the neighbours help.** The corrections took 10% off the anchor's test MSE on ETTm1 at 96 steps and 38% on
+  PEMS08. On PEMS08 the third version is 18% below the second version and 29% below S-Mamba.
+- **Exchange at 720 steps.** The 41 validation windows chose a checkpoint of the third epoch, whose test MSE is twice
+  the anchor's (1.588 against 0.836). The first and second versions did no better (1.494 and 1.692).
+- **Lead segments** (`--dn_lead 1`) gave the validation MSE of the defaults on ETTh1 and ETTh2 (within 0.3 points of
+  change) and a higher one on PEMS08 at 96 steps (0.243 against 0.238 after six epochs), at 1.4 times the time per
+  epoch. They stay off.
+- **Level statistics** (`--dn_stats 1`) show the model the level that RevIN takes out. They changed the validation MSE
+  by -5.2% on ETTh1 at 96 steps and -13.0% at 720, +5.5% on ETTh2 at 96 and +1.4% at 720, -1.8% on Exchange at 96 and
+  +37.6% at 720: +4.1% on average, against -0.4% for the defaults on the same settings. They stay off.
 <!-- /tests -->
 
 ## Using the model in your own code
@@ -289,21 +450,28 @@ from src.model.DLTNet import Model
 configs = SimpleNamespace(
     seq_len=96, pred_len=96, enc_in=7,          # look-back, horizon, variables
     d_model=256, e_layers=1, dropout=0.1,       # width, hidden layers and dropout of the base MLP (and the mixer)
+    use_norm=1, dn_anchor="probe",              # RevIN; start from the closed-form anchor
     dn_backbone="mixer", dn_blocks=2, dn_heads=4, dn_ff=0,
     dn_cycle=1, cycle_len=24,                   # the cycle and its length in steps (a day of hourly data)
     dn_transfer="basis", dn_parts="both", dn_dynamic=1, dn_aux=0.5, dn_train="joint",
     dlt_k=8, dlt_L=48, dlt_dyn_dim=16, dlt_ccf_len=8000, dlt_neighbours="ccf", seed=2021)
 model = Model(configs)
-model.prepare(train_values)                    # [steps, variables], the scaled training split: selects the neighbours
+model.prepare(train_values)                    # [steps, variables], the scaled training split: the anchor and the neighbours
+for p in model.anchor_parameters():            # the anchor stays fixed (--dn_anchor_lr 0)
+    p.requires_grad_(False)
 y = model(x, None, None, None, start=start)    # x [batch, seq_len, variables] -> [batch, pred_len, variables]
 loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: + dn_aux x MSE of the base forecast
 ```
 
+- **Training split.** `prepare` fits the anchor on `train_values` and assumes that its first row is step 0 of the
+  series, the phase origin of `start`; a loader's `Windows` of the training split (`src/data_provider/data_loader.py`)
+  can be passed instead and carries its offset.
 - **Phase.** `start` [batch] is the row of the first step of every window in the whole series (the loaders of
   `src/data_provider/data_loader.py` give it); the cycle is read at `start mod cycle_len`. With `dn_cycle=0` it is not
   needed.
-- **Saved models.** The neighbours and their lags are buffers of the model, so a saved `state_dict` carries them. A
-  loaded model needs no `prepare`.
+- **Saved models.** The anchor, the neighbours and their lags are parameters and buffers of the model, so a saved
+  `state_dict` carries them, and a loaded model needs no `prepare`. Checkpoints of the second version load with
+  `dn_anchor="none"`.
 - **Unused arguments.** `forward` reads the time marks (its second argument) only with `dn_marks=1` and ignores the
   decoder input.
 - **Lag-aligned loss.** `src/utils/losses.py` has it; the pairs are `model.idx` and `model.lag`.
@@ -317,6 +485,7 @@ loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: +
 | `scripts/train.sh`, `scripts/train_all.sh` | one dataset at its horizons; every dataset |
 | `scripts/results_table.py` | the tables of `results/results.tsv` (`--readme`: into this file; `--file`, `--device`: other runs) |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
+| `src/layers/DLTNet_anchor.py` | the anchor: the cycle and the linear map in closed form |
 | `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |
 | `src/layers/DLTNet_mixer.py` | the neighbour mixer (`--dn_backbone mixer`) |
 | `src/layers/DLTNet_mamba.py` | the Mamba-2 temporal path (`--dn_backbone mamba`) and the cycles |
@@ -332,9 +501,14 @@ loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: +
 - **Many variables.** Above 64 variables the transfer takes the neighbours one slot at a time. Its backward pass
   recomputes the gathered sources instead of storing them, which keeps training memory near that of a single copy.
   ECL, Traffic, Solar and PEMS run this way; the results match the direct computation up to float32 rounding.
-- **CPU time.** With the defaults, an epoch on one CPU thread takes about 30 s on ETTh1, 4 minutes on Weather at 96 steps
-  and 10 minutes on PEMS08: three to four times the channel-independent base (`--dn_backbone ci`). The Mamba-2 path
+- **CPU time.** Without the checks inside an epoch, an epoch of the mixer on one CPU thread takes about 30 s on ETTh1,
+  4 minutes on Weather at 96 steps and 10 minutes on PEMS08: three to four times the channel-independent base
+  (`--dn_backbone ci`). The checks every 50 steps (`--val_steps 50`) add a pass over the validation split each time:
+  on ETTm1, with 11,425 validation windows, an epoch takes 170 s instead of 95 s. The Mamba-2 path
   (`--dn_backbone mamba`) costs about three times the mixer on datasets with many variables. Use a GPU for ECL,
   Traffic, Solar and PEMS.
+- **The anchor's fit** takes seconds on ETT and a few minutes on the largest datasets. It uses at most 2 million
+  training windows times variables; beyond that it takes every n-th window (`MAX_ROWS` in
+  `src/layers/DLTNet_anchor.py`).
 - **Reproducibility.** Runs on one CPU thread (`--threads 1`) are deterministic: rerunning a setting gives the same
   numbers.

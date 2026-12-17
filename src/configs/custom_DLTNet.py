@@ -13,8 +13,13 @@ def add_dltnet_parser(parser):
     parser.add_argument("--dn_blocks", type=int, default=2, help="mixer blocks")
     parser.add_argument("--dn_heads", type=int, default=4, help="attention heads of the mixer")
     parser.add_argument("--dn_ff", type=int, default=0, help="feed-forward width of the mixer (0: --d_model)")
+    parser.add_argument("--dn_mixer_lags", type=int, default=1,
+                        help="0 (ablation): the mixer ignores the peak lags of the neighbours (one lag bucket, no lead segments)")
+    parser.add_argument("--dn_lead", type=int, default=0,
+                        help="1: the lead segment of every neighbour (its last tau values, in the variable's horizon) embedded into its key and value")
+    parser.add_argument("--dn_cores", type=int, default=1, help="core tokens of the mixer: attention-weighted means of all variables")
     parser.add_argument("--dn_stats", type=int, default=0,
-                        help="window mean and log standard deviation in the mixer tokens (1 = on; off by default: the level drifts on ETT)")
+                        help="window mean, log standard deviation and level (where the cycle lies in the normalised window) in the mixer tokens (1 = on)")
     parser.add_argument("--dn_marks", type=int, default=0,
                         help="time-mark tokens in the mixer, on the datasets with time stamps (1 = on; off by default: they let the mixer overfit ETT)")
     parser.add_argument("--dn_patch", type=int, default=8, help="patch length of the temporal path (--dn_backbone mamba)")
@@ -24,6 +29,13 @@ def add_dltnet_parser(parser):
     parser.add_argument("--dn_cycle", type=int, default=1,
                         help="learnable cycle of every variable over the period of the dataset, taken out of the window and added back to the "
                              "forecast (residual cycle forecasting), and its segment at the phase of the window in the mixer tokens (1 = on)")
+    parser.add_argument("--dn_anchor", default="probe", choices=["probe", "none"],
+                        help="probe: the model starts from a closed-form linear forecaster fitted on the training split, its cycle "
+                             "(the mean at every phase, taken out of the standardised series) and linear map (src/layers/DLTNet_anchor.py); "
+                             "none: the cycle learned from zero and taken out of the normalised window (CycleNet), the linear map at "
+                             "PyTorch's initialisation")
+    parser.add_argument("--dn_anchor_lr", type=float, default=0.0,
+                        help="learning rate of the anchor's linear map and cycle, a multiple of --learning_rate (0: fixed, the default)")
     parser.add_argument("--dn_transfer", type=str, default="basis", choices=list(TRANSFERS),
                         help="kernels of the forward lead-lag transfer: basis (log-spaced lag kernels), shift (one tap at the CCF peak lag), "
                              "lag0 (one tap at lag 0: the forecast changes of the neighbours), none (the channel-independent base alone)")

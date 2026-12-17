@@ -22,9 +22,9 @@ def adjust_learning_rate(optimizer, epoch, args):
     """After epoch `epoch` (1, 2, ...): type1 halves the rate every epoch; constant keeps it."""
     if args.lradj != "type1":
         return
-    lr = args.learning_rate * 0.5 ** (epoch - 1)
+    lr = args.learning_rate * 0.5 ** max(0, epoch - 1)
     for group in optimizer.param_groups:
-        group["lr"] = lr
+        group["lr"] = lr * group.get("lr_scale", 1.0)
     print("Updating learning rate to {}".format(lr))
 
 
