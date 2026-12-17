@@ -131,6 +131,10 @@ standardised scale. `python scripts/results_table.py --readme` rebuilds them fro
 <!-- results -->
 Each cell gives MSE / MAE (device: cpu).
 
+| Dataset | 96 | 192 | 336 | 720 | Mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Solar | 0.220 / 0.256 |  |  |  |  |
+
 | Dataset | 12 | 24 | 48 | 96 | Mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | PEMS03 | 0.077 / 0.186 | 0.120 / 0.234 | 0.211 / 0.315 | 0.362 / 0.427 | 0.193 / 0.291 |
