@@ -133,7 +133,7 @@ Each cell gives MSE / MAE (device: cpu).
 
 | Dataset | 12 | 24 | 48 | 96 | Mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| PEMS04 | 0.084 / 0.192 |  |  |  |  |
+| PEMS04 | 0.084 / 0.192 | 0.120 / 0.236 |  |  |  |
 | PEMS08 | 0.083 / 0.188 | 0.127 / 0.235 | 0.243 / 0.327 | 0.484 / 0.460 | 0.234 / 0.303 |
 
 Not finished yet: ETTh1, ETTh2, ETTm1, ETTm2, Weather, ECL, Traffic, Exchange, Solar, PEMS03, PEMS04, PEMS07.
