@@ -133,7 +133,7 @@ Each cell gives MSE / MAE (device: cpu).
 
 | Dataset | 96 | 192 | 336 | 720 | Mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Exchange | 0.085 / 0.205 | 0.177 / 0.300 |  |  |  |
+| Exchange | 0.085 / 0.205 | 0.177 / 0.300 | 0.350 / 0.425 | 1.494 / 0.819 | 0.526 / 0.437 |
 | Solar | 0.220 / 0.256 | 0.258 / 0.280 |  |  |  |
 
 | Dataset | 12 | 24 | 48 | 96 | Mean |
@@ -143,7 +143,7 @@ Each cell gives MSE / MAE (device: cpu).
 | PEMS07 | 0.071 / 0.176 | 0.115 / 0.226 |  | 0.374 / 0.431 |  |
 | PEMS08 | 0.083 / 0.188 | 0.127 / 0.235 | 0.243 / 0.327 | 0.484 / 0.460 | 0.234 / 0.303 |
 
-Not finished yet: ETTh1, ETTh2, ETTm1, ETTm2, Weather, ECL, Traffic, Exchange, Solar, PEMS07.
+Not finished yet: ETTh1, ETTh2, ETTm1, ETTm2, Weather, ECL, Traffic, Solar, PEMS07.
 <!-- /results -->
 
 ## Using the model in your own code
