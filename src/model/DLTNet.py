@@ -1,0 +1,203 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from src.layers.DLT_layers import NEIGHBOUR_MODES, select_neighbours
+from src.layers.DLTNet_layers import PARTS, TRAININGS, TRANSFERS, combine, log_lag_basis, observed_basis, predicted_basis, split_trajectories, transfer
+
+
+class Model(nn.Module):
+    """DLTNet: a stand-alone forecaster that uses the neighbours of every variable and their lags, without S-Mamba.
+
+    1. base: per-window normalisation (RevIN without affine), then a linear map of the window plus an MLP, shared by the
+       variables (channel-independent): the base forecast y0 [B, C, H];
+    2. forward lead-lag transfer (src/layers/DLTNet_layers.py) from the k CCF neighbours of every variable (training
+       split, as the DLT branch selects them): the change of a leader over [T - 1 - tau, T - 1 + h - tau], its observed
+       part f_obs and the part on its base forecast f_pred; kernels --dn_transfer, coefficients alpha_ij, input-dependent
+       with --dn_dynamic 1 (alpha_ij (1 + tanh(MLP([s_i || s_j]))), last layer zero-initialised, as dltdyn);
+    3. y = y0 + g_obs(h) f_obs + g_pred(h) f_pred with per-step gains (initial value 1).
+    Training adds --dn_aux x MSE(y0, y) (deep supervision: y0 stays a forecast of its own, the input of f_pred) through
+    extra_loss(), which the training loop adds to its loss (README.md: the loss DLTNet was trained with).
+    --dn_train twostage (the validation guard, run by the training loop with close_branch(), backbone_parameters() and
+    branch_parameters()): stage 1 trains the base alone with the transfer closed (skipped and frozen, no auxiliary loss),
+    drawing the same random numbers as --dn_transfer none; stage 2 trains the transfer alone on the frozen base and keeps
+    it only if it lowers the validation loss (its coefficients start at 0, so stage 2 starts from the base's forecast).
+    """
+
+    def __init__(self, configs):
+        super().__init__()
+        self.seq_len = T = configs.seq_len
+        self.pred_len = H = configs.pred_len
+        self.C = C = configs.enc_in
+        self.use_norm = bool(getattr(configs, "use_norm", 1))
+        self.transfer_kind = getattr(configs, "dn_transfer", "basis")
+        if self.transfer_kind not in TRANSFERS:
+            raise ValueError("--dn_transfer must be one of {}, got {}".format(TRANSFERS, self.transfer_kind))
+        self.parts = getattr(configs, "dn_parts", "both")
+        if self.parts not in PARTS:
+            raise ValueError("--dn_parts must be one of {}, got {}".format(PARTS, self.parts))
+        self.dynamic = bool(getattr(configs, "dn_dynamic", 1))
+        self.lag_train = getattr(configs, "dn_train", "joint")             # joint or two-stage training, read by the training loop
+        if self.lag_train not in TRAININGS:
+            raise ValueError("--dn_train must be one of {}, got {}".format(TRAININGS, self.lag_train))
+        self.lag_closed = False
+        self.aux = float(getattr(configs, "dn_aux", 0.5))
+        self.L = L = getattr(configs, "dlt_L", 48)
+        self.neighbours = getattr(configs, "dlt_neighbours", "ccf")
+        if self.neighbours not in NEIGHBOUR_MODES:
+            raise ValueError("--dlt_neighbours must be one of {}, got {}".format(NEIGHBOUR_MODES, self.neighbours))
+        self.k = k = C - 1 if self.neighbours == "all" else max(0, min(getattr(configs, "dlt_k", 8), C - 1))
+        self.ccf_len = getattr(configs, "dlt_ccf_len", 8000)
+        self.neighbour_seed = getattr(configs, "seed", 2021)
+        if self.transfer_kind != "none" and k == 0:
+            print("[DLTNet] enc_in={}: no other variables, no transfer".format(C))
+            self.transfer_kind = "none"
+        if self.lag_train == "twostage" and self.transfer_kind == "none":
+            raise ValueError("--dn_train twostage needs a transfer (--dn_transfer basis, shift or lag0)")
+        if self.transfer_kind == "lag0" and self.parts == "obs":
+            raise ValueError("--dn_transfer lag0 has no observed part (the change of a leader at lag 0 lies after T - 1)")
+        if self.transfer_kind != "none" and not 1 <= L < T:
+            raise ValueError("--dlt_L must be in 1..seq_len - 1, got {}".format(L))
+        d, n_hidden, p = configs.d_model, max(1, configs.e_layers), configs.dropout
+        self.linear = nn.Linear(T, H)
+        layers, width = [], T
+        for _ in range(n_hidden):
+            layers += [nn.Linear(width, d), nn.GELU(), nn.Dropout(p)]
+            width = d
+        self.mlp = nn.Sequential(*layers, nn.Linear(width, H))
+        self._y0 = None
+        if self.transfer_kind == "none":
+            return
+        # two-stage training: the transfer draws its initial values, then the random state is put back, so that stage 1
+        # sees the same random numbers (order of the training windows, dropout) as the base alone
+        rng = torch.get_rng_state() if self.lag_train == "twostage" else None
+        self.register_buffer("idx", torch.zeros(C, k, dtype=torch.long))
+        self.register_buffer("lag", torch.zeros(C, k, dtype=torch.long))
+        self.register_buffer("prepared", torch.zeros((), dtype=torch.bool))
+        if self.transfer_kind == "basis":
+            self.phi = nn.Parameter(log_lag_basis(L))
+            self.R = self.phi.shape[0]
+            self.alpha = nn.Parameter(0.01 * torch.randn(C, k, self.R))
+        else:
+            self.R = 1
+            self.alpha = nn.Parameter(0.01 * torch.randn(C, k))
+        if self.dynamic:
+            ds = getattr(configs, "dlt_dyn_dim", 16)
+            self.summ = nn.Linear(T, ds)
+            self.mod = nn.Sequential(nn.Linear(2 * ds, 32), nn.GELU(), nn.Linear(32, self.R))
+            nn.init.zeros_(self.mod[-1].weight)
+            nn.init.zeros_(self.mod[-1].bias)
+        if self.parts in ("both", "obs") and self.transfer_kind != "lag0":
+            self.g_obs = nn.Parameter(torch.ones(H))
+        if self.parts in ("both", "pred"):
+            self.g_pred = nn.Parameter(torch.ones(H))
+        if rng is not None:
+            torch.set_rng_state(rng)
+            nn.init.zeros_(self.alpha)               # the opened transfer starts at 0: stage 2 starts from the base's forecast
+
+    def branch_parameters(self):
+        """The transfer: lag kernels, coefficients, their MLPs and the per-step gains."""
+        for name, p in self.named_parameters():
+            if not name.startswith(("linear.", "mlp.")):
+                yield p
+
+    def backbone_parameters(self):
+        """The base: every parameter outside the transfer."""
+        branch = {id(p) for p in self.branch_parameters()}
+        return [p for p in self.parameters() if id(p) not in branch]
+
+    def close_branch(self, closed=True):
+        """Two-stage training, stage 1: skip and freeze the transfer (the forecast is the base's)."""
+        self.lag_closed = closed
+        for p in self.branch_parameters():
+            p.requires_grad_(not closed)
+
+    @torch.no_grad()
+    def prepare(self, train_data):
+        """Neighbours and peak lags on the training split (src/layers/DLT_layers.py select_neighbours)."""
+        if self.transfer_kind == "none":
+            return
+        values = getattr(train_data, "data_x", train_data)
+        idx, lag = select_neighbours(values, self.k, self.L, self.ccf_len, device=self.idx.device, mode=self.neighbours, seed=self.neighbour_seed)
+        self.idx.copy_(idx)
+        self.lag.copy_(lag)
+        self.prepared.fill_(True)
+        print("[DLTNet] transfer={} parts={}: k={} neighbours per variable ({}), peak lag 0 for {:.0%} of pairs".format(
+            self.transfer_kind, self.parts, self.k, self.neighbours, (lag == 0).float().mean().item()))
+
+    def base(self, xn):
+        """the channel-independent base forecast of the normalised windows xn [B, C, T]: [B, C, H]"""
+        return self.linear(xn) + self.mlp(xn)
+
+    def coefficients(self, xn):
+        """alpha [C, k, R] (basis) or [C, k] (one tap), times 1 + tanh(MLP([s_i || s_j])) with --dn_dynamic 1: [B, C, k, ...]"""
+        if not self.dynamic:
+            return self.alpha
+        s = self.summ(xn)
+        B, C, ds = s.shape
+        pair = torch.cat([s.unsqueeze(2).expand(B, C, self.k, ds), s[:, self.idx]], dim=-1)
+        m = 1 + torch.tanh(self.mod(pair))
+        return self.alpha[None] * (m if self.transfer_kind == "basis" else m.squeeze(-1))
+
+    def transfer_parts(self, xn, y0):
+        """(f_obs, f_pred) [B, C, H] of the window xn and the base forecast y0; None for a part that is off"""
+        if not getattr(self, "_ready", False):
+            if not bool(self.prepared):
+                raise RuntimeError("DLTNet: neighbours not selected; call model.prepare(train_data) before training, or load a trained checkpoint")
+            self._ready = True
+        coef = self.coefficients(xn)
+        obs, pred = hasattr(self, "g_obs"), hasattr(self, "g_pred")
+        if self.transfer_kind == "basis":
+            H = y0.shape[-1]
+            f_obs = combine(observed_basis(xn, self.phi, H), self.idx, coef) if obs else None
+            f_pred = combine(predicted_basis(y0 - xn[..., -1:], self.phi), self.idx, coef) if pred else None
+            return f_obs, f_pred
+        T = xn.shape[-1]
+        xo, d = split_trajectories(xn, y0)
+        lag = torch.zeros_like(self.lag) if self.transfer_kind == "lag0" else self.lag
+        f_obs = transfer(xo, T, self.idx, coef, lag=lag) if obs else None
+        f_pred = transfer(d, T, self.idx, coef, lag=lag) if pred else None
+        return f_obs, f_pred
+
+    def forecast(self, x_enc):
+        x = x_enc.permute(0, 2, 1)
+        # x: [B, C, T]
+        if self.use_norm:
+            mu = x.mean(-1, keepdim=True).detach()
+            sd = x.std(-1, keepdim=True).detach() + 1e-5
+        else:
+            mu, sd = torch.zeros_like(x[..., :1]), torch.ones_like(x[..., :1])
+        xn = (x - mu) / sd
+        y0 = self.base(xn)
+        y = y0
+        if self.transfer_kind != "none" and not self.lag_closed:
+            f_obs, f_pred = self.transfer_parts(xn, y0)
+            if f_obs is not None:
+                y = y + self.g_obs * f_obs
+            if f_pred is not None:
+                y = y + self.g_pred * f_pred
+        self._y0 = (y0 * sd + mu).permute(0, 2, 1) if self.training and self.aux > 0 and not self.lag_closed else None
+        return (y * sd + mu).permute(0, 2, 1)
+
+    def forward(self, x_enc, x_mark_enc, x_dec, x_mark_dec, mask=None):
+        return self.forecast(x_enc)[:, -self.pred_len:, :]
+
+    def extra_loss(self, batch_x, outputs, batch_y):
+        """--dn_aux x MSE of the base forecast of the last forward pass (training)"""
+        if self._y0 is None:
+            return outputs.new_zeros(())
+        y0 = self._y0[:, -self.pred_len:, -outputs.shape[-1]:]
+        self._y0 = None
+        return self.aux * F.mse_loss(y0, batch_y)
+
+    def diagnostics(self):
+        """result-row columns: the share of the selected pairs at peak lag 0 and the mean per-step gains"""
+        out = {}
+        if self.transfer_kind == "none":
+            return out
+        out["dn_lag0_share"] = round(float((self.lag == 0).float().mean()), 4)
+        if hasattr(self, "g_obs"):
+            out["dn_gain_obs"] = round(float(self.g_obs.detach().mean()), 4)
+        if hasattr(self, "g_pred"):
+            out["dn_gain_pred"] = round(float(self.g_pred.detach().mean()), 4)
+        return out
