@@ -112,10 +112,11 @@ kept.
 
 ## Results
 
-Seed 2021, look-back 96, CPU. The tables show test MSE and MAE on the standardised scale, one row per horizon:
+Seed 2021, look-back 96, the configuration above, one CPU thread per run. The tables give the test MSE and MAE on the
+standardised scale. `python scripts/results_table.py --readme` rebuilds them from `results/results.tsv`.
 
 <!-- results -->
-The runs are in progress; this table is filled from `results/results.tsv` as they finish.
+The runs are in progress; the tables are filled in as they finish.
 <!-- /results -->
 
 ## Using the model in your own code
@@ -152,6 +153,7 @@ loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: +
 | `run.py` | train, validate and test one setting; writes the result row |
 | `scripts/download_data.sh` | fetch the datasets into `data/` |
 | `scripts/train.sh`, `scripts/train_all.sh` | one dataset at its horizons; every dataset |
+| `scripts/results_table.py` | the tables of `results/results.tsv` (`--readme`: into this file) |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
 | `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |
 | `src/layers/DLT_layers.py` | the neighbour selection (`select_neighbours`) |
