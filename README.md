@@ -116,7 +116,13 @@ Seed 2021, look-back 96, the configuration above, one CPU thread per run. The ta
 standardised scale. `python scripts/results_table.py --readme` rebuilds them from `results/results.tsv`.
 
 <!-- results -->
-The runs are in progress; the tables are filled in as they finish.
+Each cell gives MSE / MAE.
+
+| Dataset | 12 | 24 | 48 | 96 | Mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PEMS08 | 0.083 / 0.188 |  |  |  |  |
+
+Not finished yet: ETTh1, ETTh2, ETTm1, ETTm2, Weather, ECL, Traffic, Exchange, Solar, PEMS03, PEMS04, PEMS07, PEMS08.
 <!-- /results -->
 
 ## Using the model in your own code
