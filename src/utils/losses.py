@@ -1,6 +1,18 @@
 import torch
+import torch.nn.functional as F
 
 from src.layers.DLTNet_layers import DENSE_MAX
+
+
+def forecast_loss(pred, true, freq=0.0):
+    """The forecast loss: the MSE or, with freq = b > 0, (1 - b) MSE + b mean |F(e)| (FreDF, Wang et al., ICLR 2025):
+    F the orthonormal DFT of the error e = pred - true over the horizon (dim 1 of [B, H, C]), the mean over the
+    frequency bins (rfft), the variables and the batch. The DC bin is one of H / 2 + 1 bins, so a level error over a
+    long horizon weighs less than in the MSE."""
+    loss = F.mse_loss(pred, true)
+    if freq > 0:
+        loss = (1 - freq) * loss + freq * torch.fft.rfft(pred - true, dim=1, norm="ortho").abs().mean()
+    return loss
 
 
 def lag_residual_loss(pred, true, neighbours, lags):

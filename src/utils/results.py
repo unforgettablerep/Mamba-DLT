@@ -7,8 +7,9 @@ try:
 except ImportError:                                  # Windows: rows are appended without a lock
     fcntl = None
 
-COLUMNS = ("time", "dataset", "seq_len", "pred_len", "seed", "dn_train", "mse", "mae", "rmse", "stage1_mse", "stage1_mae",
-           "transfer_kept", "best_epoch", "epochs", "train_secs", "n_params", "device", "threads", "code", "des", "args")
+COLUMNS = ("time", "dataset", "seq_len", "pred_len", "seed", "dn_train", "mse", "mae", "rmse", "val_mse", "anchor_val_mse",
+           "stage1_mse", "stage1_mae", "transfer_kept", "best_epoch", "epochs", "train_secs", "n_params", "device", "threads", "code",
+           "des", "args")
 
 
 def code_version(root):
@@ -30,15 +31,21 @@ def _cell(value):
 
 
 def write_result(path, row):
-    """append row (a dict over COLUMNS; args as a JSON object) to the TSV at path, with the header if the file is new"""
+    """append row (a dict over COLUMNS; args as a JSON object) to the TSV at path, with the header if the file is new. A
+    file begun with other columns (an earlier version) keeps its header, and the row gets the columns of that header."""
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     row = dict(row, args=json.dumps(row.get("args", {}), sort_keys=True))
-    with open(path, "a") as f:
+    with open(path, "a+") as f:
         if fcntl:
             fcntl.flock(f, fcntl.LOCK_EX)
+        columns = COLUMNS
         if os.fstat(f.fileno()).st_size == 0:
             f.write("\t".join(COLUMNS) + "\n")
-        f.write("\t".join(_cell(row.get(c)) for c in COLUMNS) + "\n")
+        else:
+            f.seek(0)
+            columns = f.readline().rstrip("\n").split("\t")
+            f.seek(0, os.SEEK_END)
+        f.write("\t".join(_cell(row.get(c)) for c in columns) + "\n")
         f.flush()
         if fcntl:
             fcntl.flock(f, fcntl.LOCK_UN)

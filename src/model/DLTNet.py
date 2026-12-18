@@ -1,12 +1,12 @@
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from src.layers.DLT_layers import NEIGHBOUR_MODES, select_neighbours
 from src.layers.DLTNet_anchor import probe
 from src.layers.DLTNet_layers import PARTS, TRAININGS, TRANSFERS, combine, log_lag_basis, observed_transfer, predicted_basis, split_trajectories, transfer
 from src.layers.DLTNet_mamba import Cycles, TemporalEncoder
 from src.layers.DLTNet_mixer import BACKBONES, NeighbourMixer
+from src.utils.losses import forecast_loss
 
 ANCHORS = ("probe", "none")
 NCYCLES = ("none", "train", "fit")
@@ -40,8 +40,9 @@ class Model(nn.Module):
        part f_obs and the part on its base forecast f_pred; kernels --dn_transfer, coefficients alpha_ij, input-dependent
        with --dn_dynamic 1 (alpha_ij (1 + tanh(MLP([s_i || s_j]))), last layer zero-initialised, as dltdyn);
     3. y = y0 + g_obs(h) f_obs + g_pred(h) f_pred with per-step gains (initial value 1).
-    Training adds --dn_aux x MSE(y0, y) (deep supervision: y0 stays a forecast of its own, the input of f_pred) through
-    extra_loss(), which the training loop adds to its loss (README.md: the loss DLTNet was trained with).
+    Training adds --dn_aux x L(y0, y) (deep supervision: y0 stays a forecast of its own, the input of f_pred) through
+    extra_loss(), which the training loop adds to its loss (README.md: the loss DLTNet was trained with); L is the MSE
+    or, with --freq_loss, the loss of the forecast (src/utils/losses.py forecast_loss).
     --dn_train twostage (the validation guard, run by the training loop with close_branch(), backbone_parameters() and
     branch_parameters()): stage 1 trains the base alone with the transfer closed (skipped and frozen, no auxiliary loss),
     drawing the same random numbers as --dn_transfer none; stage 2 trains the transfer alone on the frozen base and keeps
@@ -85,6 +86,7 @@ class Model(nn.Module):
             raise ValueError("--dn_train must be one of {}, got {}".format(TRAININGS, self.lag_train))
         self.lag_closed = False
         self.aux = float(getattr(configs, "dn_aux", 0.5))
+        self.freq = float(getattr(configs, "freq_loss", 0.0))                # --freq_loss: the forecast loss of the auxiliary term too
         self.L = L = getattr(configs, "dlt_L", 48)
         self.neighbours = getattr(configs, "dlt_neighbours", "ccf")
         if self.neighbours not in NEIGHBOUR_MODES:
@@ -302,12 +304,13 @@ class Model(nn.Module):
         return self.forecast(x_enc, x_mark_enc, start)[:, -self.pred_len:, :]
 
     def extra_loss(self, batch_x, outputs, batch_y):
-        """--dn_aux x MSE of the base forecast of the last forward pass (training)"""
+        """--dn_aux x the loss of the base forecast of the last forward pass (training): the MSE or, with --freq_loss,
+        that of the forecast (src/utils/losses.py forecast_loss)"""
         if self._y0 is None:
             return outputs.new_zeros(())
         y0 = self._y0[:, -self.pred_len:, -outputs.shape[-1]:]
         self._y0 = None
-        return self.aux * F.mse_loss(y0, batch_y)
+        return self.aux * forecast_loss(y0, batch_y, self.freq)
 
     def diagnostics(self):
         """result-row columns: the share of the selected pairs at peak lag 0 and the mean per-step gains"""

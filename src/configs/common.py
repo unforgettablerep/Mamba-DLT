@@ -28,6 +28,10 @@ def add_common_args(parser):
     g.add_argument("--test_batch_size", type=int, default=0, help="test batch size (0: --batch_size)")
     g.add_argument("--train_epochs", type=int, default=20, help="most training epochs")
     g.add_argument("--patience", type=int, default=3, help="early stopping: epochs without a lower validation loss")
+    g.add_argument("--freq_loss", type=float, default=0.0,
+                   help="weight b of the frequency loss (FreDF): (1 - b) MSE + b mean |F(e)|, F the orthonormal DFT of the error over the "
+                        "horizon; 0 = off")
+    g.add_argument("--weight_decay", type=float, default=0.0, help="AdamW's decoupled weight decay of the trained parameters; 0: Adam")
     g.add_argument("--lag_loss", type=float, default=0.5,
                    help="weight a of the lag-aligned residual loss: (1 - a) MSE + a mean |e_i(t) - e_j(t - tau_ij)| over the selected pairs; 0 = off")
 

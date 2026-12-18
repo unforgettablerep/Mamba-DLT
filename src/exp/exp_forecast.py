@@ -9,7 +9,7 @@ from torch import optim
 from src.data_provider.data_loader import load_splits, make_loader
 from src.layers.DLT_layers import select_neighbours
 from src.model.DLTNet import Model
-from src.utils.losses import lag_residual_loss
+from src.utils.losses import forecast_loss, lag_residual_loss
 from src.utils.metrics import StreamMetrics
 from src.utils.tools import EarlyStopping, adjust_learning_rate, pick_device
 
@@ -22,8 +22,10 @@ def checkpoint_name(args):
 class Experiment:
     """Training, validation and test of DLTNet on one dataset and horizon.
 
-    Training loss: (1 - a) MSE + a L_lag (--lag_loss a; the pairs and lags of the model's neighbours) + the model's
-    extra_loss (--dn_aux x MSE of the base forecast). Early stopping on the validation MSE over every validation window,
+    Training loss: (1 - a) L + a L_lag (--lag_loss a; the pairs and lags of the model's neighbours) + the model's
+    extra_loss (--dn_aux x L of the base forecast), with L the MSE or, with --freq_loss b, (1 - b) MSE + b mean |F(e)|,
+    F the orthonormal DFT of the error e over the horizon (FreDF; src/utils/losses.py forecast_loss). --weight_decay: AdamW's decoupled weight decay on the
+    trained parameters (the anchor stays fixed). Early stopping on the validation MSE over every validation window,
     checked after every epoch and, with --val_steps N, every N steps (the patience stays in epochs); the best checkpoint
     is tested. --warmup 1 raises the learning rate linearly from 0 over the first epoch (of each stage). With the anchor
     (--dn_anchor probe) its cycle and linear map train at --dn_anchor_lr times the rate (0: fixed), and its validation
@@ -68,6 +70,8 @@ class Experiment:
             out = net(x, m.to(self.device), None, None, start=s.to(self.device))
             loss = criterion(out, y)
             losses.append(loss.item())
+            if args.freq_loss > 0:                                     # FreDF: the errors of the frequency components
+                loss = forecast_loss(out, y, args.freq_loss)
             if self.pairs is not None:
                 loss = (1 - args.lag_loss) * loss + args.lag_loss * lag_residual_loss(out, y, *self.pairs)
             loss = loss + net.extra_loss(x, out, y)
@@ -129,6 +133,13 @@ class Experiment:
             adjust_learning_rate(optimizer, epoch + 1 - int(warm), args)      # after a warm-up the halving starts an epoch later
         return epochs, best_epoch, best
 
+    def _optimizer(self, params):
+        """Adam, or AdamW with --weight_decay > 0"""
+        args = self.args
+        if args.weight_decay > 0:
+            return optim.AdamW(params, lr=args.learning_rate, weight_decay=args.weight_decay)
+        return optim.Adam(params, lr=args.learning_rate)
+
     def train(self):
         args, net = self.args, self.model
         train_loader = make_loader(self.data["train"], args.batch_size, True, args.num_workers)
@@ -151,26 +162,29 @@ class Experiment:
             groups = [{"params": [p for p in params if id(p) not in anchor]}]
             if scale > 0:
                 groups.append({"params": [p for p in params if id(p) in anchor], "lr": args.learning_rate * scale, "lr_scale": scale})
-            optimizer = optim.Adam(groups, lr=args.learning_rate)
+            optimizer = self._optimizer(groups)
         else:
-            optimizer = optim.Adam(params, lr=args.learning_rate)
+            optimizer = self._optimizer(params)
         start = time.time()
         every = getattr(args, "val_steps", 0)                          # with --val_steps the patience stays in epochs
         stopper = EarlyStopping(args.patience * ((len(train_loader) - 1) // every + 1 if every > 0 else 1))
+        anchor_val = None
         if net.anchor == "probe":                                      # the forecast the training starts from (not a checkpoint)
-            print("Epoch: 0 (the anchor) | Vali Loss: {:.7f}".format(self.vali(val_loader, criterion)))
-        epochs, best_epoch, _ = self._fit(optimizer, train_loader, val_loader, criterion, path, stopper, "Stage 1 " if two_stage else "")
+            anchor_val = self.vali(val_loader, criterion)
+            print("Epoch: 0 (the anchor) | Vali Loss: {:.7f}".format(anchor_val))
+        epochs, best_epoch, best_val = self._fit(optimizer, train_loader, val_loader, criterion, path, stopper, "Stage 1 " if two_stage else "")
         if stopper.best_score is None:
             print("WARNING: no finite validation loss; the last state is tested" if args.train_epochs else "--train_epochs 0: the initial state is tested")
             torch.save(net.state_dict(), path)
         net.load_state_dict(torch.load(path, map_location=self.device))
-        self.info = {"epochs": epochs, "best_epoch": best_epoch}
+        self.info = {"epochs": epochs, "best_epoch": best_epoch, "anchor_val_mse": anchor_val,   # validation MSE: the anchor's and
+                     "val_mse": best_val if np.isfinite(best_val) else None}                       # the tested checkpoint's
         if two_stage:
             net.close_branch(False)
             base = net.backbone_parameters()
             for p in base:
                 p.requires_grad_(False)
-            optimizer = optim.Adam(list(net.branch_parameters()), lr=args.learning_rate)
+            optimizer = self._optimizer(list(net.branch_parameters()))
             stopper = EarlyStopping(args.patience)
             begin = self.vali(val_loader, criterion)                   # the transfer starts at 0: the base's forecast
             stopper(begin, net, path)
@@ -179,6 +193,8 @@ class Experiment:
                 p.requires_grad_(True)
             net.load_state_dict(torch.load(path, map_location=self.device))
             kept = best2 > 0
+            if kept:
+                self.info["val_mse"] = val2
             if not kept:
                 net.close_branch(True)                                 # the model stays the base of stage 1
             print("Transfer {} (validation loss {:.7f} -> {:.7f})".format("kept" if kept else "dropped: the model is the base", begin, val2))

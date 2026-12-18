@@ -121,7 +121,9 @@ there. [Why the model changed](#why-the-model-changed) has the numbers.
 3. Keep the transfer only if it lowers the validation loss; otherwise the model is the base.
 
 The result row then also has the test metrics of the base (`stage1_mse`, `stage1_mae`) and whether the transfer was
-kept.
+kept. Every row has the validation MSE of the tested checkpoint (`val_mse`) and of the anchor (`anchor_val_mse`), so
+that variants can be compared on the validation split. A result file begun by an earlier version keeps its columns, and
+its new rows do not get these two.
 
 ### On a GPU
 
@@ -239,6 +241,8 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
 | `--dn_anchor_lr` | 0 | learning rate of the anchor's cycle and linear map, a multiple of `--learning_rate` (0: fixed) |
 | `--dn_ncycle` | `none` | a second cycle, in the normalised window: `fit` (fitted with the anchor), `train` (a correction from zero) |
 | `--warmup` | 1 | the learning rate rises linearly from 0 over the first epoch (0: off) |
+| `--freq_loss` | 0 | weight `b` of the frequency loss (FreDF) in the forecast and auxiliary losses: `(1 - b) MSE + b mean \|F(e)\|`, `F` the orthonormal DFT of the error over the horizon ([Where the third version lags](#where-the-third-version-lags)) |
+| `--weight_decay` | 0 | AdamW's decoupled weight decay of the trained parameters (0: Adam) |
 | `--val_steps` | 50 | also validate every N training steps (0: after every epoch only); the patience stays in epochs |
 | `--dn_lead` | 0 | lead segments: the last `tau` values of a neighbour (the horizon steps it leads) in its key and value in the mixer |
 | `--dn_cores` | 1 | core tokens of the mixer (attention-weighted means of all variables) |
@@ -256,9 +260,9 @@ These are the results of the first version of DLTNet (`--dn_backbone ci --dn_cyc
 `--warmup 0 --val_steps 0`): seed 2021, look-back 96, one CPU thread per run. The tables give the test MSE and MAE on
 the standardised scale. `python scripts/results_table.py --readme` rebuilds them from `results/results.tsv`. The GPU
 runs of the same version, all 13 datasets, are in `results_gpu.tsv` (`python scripts/results_table.py --file
-results_gpu.tsv`). The full benchmark of the third version (the defaults) is still to be run ([On a
-GPU](#on-a-gpu)); [From the second to the third version](#from-the-second-to-the-third-version) has its tests on one
-CPU thread.
+results_gpu.tsv`). The GPU runs of the third version (the defaults), all 52 settings, are in `results_gpu_v3.tsv`:
+[Where the third version lags](#where-the-third-version-lags) compares them with S-Mamba and TQNet, and [From the
+second to the third version](#from-the-second-to-the-third-version) has the tests on one CPU thread.
 
 <!-- results -->
 Each cell gives MSE / MAE (device: cpu, --dn_backbone ci --dn_cycle 0 --dn_anchor none).
@@ -279,6 +283,101 @@ Each cell gives MSE / MAE (device: cpu, --dn_backbone ci --dn_cycle 0 --dn_ancho
 
 Not finished yet: ETTm1, ETTm2, Weather, ECL, Traffic, Solar, PEMS07.
 <!-- /results -->
+
+## Where the third version lags
+
+`results_gpu_v3.tsv` at the repository root holds the GPU runs of the third version (the defaults, code 1004d69): all
+52 settings, seed 2021, look-back 96. Below, the test MSE averaged over the four horizons, against S-Mamba (the same
+loaders, seed 2021, on an RTX 4090) and TQNet (ICML 2025), the strongest of the recent models with these settings (the
+averages of its Table 2, look-back 96):
+
+| Dataset | DLTNet v3 | S-Mamba | Change | TQNet (paper) | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ETTh1 | 0.431 | 0.459 | -6.0% | 0.441 | -2.3% |
+| ETTh2 | 0.374 | 0.381 | -1.7% | 0.378 | -0.9% |
+| ETTm1 | 0.373 | 0.399 | -6.4% | 0.377 | -1.1% |
+| ETTm2 | 0.272 | 0.289 | -5.9% | 0.277 | -1.9% |
+| Weather | 0.260 | 0.253 | +3.1% | 0.242 | +7.6% |
+| Exchange | 0.622 | 0.364 | +71.2% | | |
+| ECL | 0.171 | 0.172 | -0.6% | 0.164 | +4.0% |
+| Traffic | 0.463 | 0.415 | +11.6% | 0.445 | +4.1% |
+| Solar | 0.207 | 0.243 | -14.6% | 0.198 | +4.7% |
+| PEMS03 | 0.096 | 0.134 | -28.7% | 0.097 | -1.1% |
+| PEMS04 | 0.089 | 0.096 | -6.7% | 0.091 | -2.0% |
+| PEMS07 | 0.088 | 0.091 | -2.9% | 0.075 | +17.9% |
+| PEMS08 | 0.125 | 0.154 | -19.1% | 0.142 | -12.3% |
+
+The settings furthest behind, with the test MSE of the anchor alone (closed form, `--train_epochs 0`):
+
+| Setting | DLTNet v3 | S-Mamba | TQNet (paper) | Anchor alone |
+| --- | ---: | ---: | ---: | ---: |
+| Traffic 96 | 0.404 | 0.381 | 0.413 | 0.473 |
+| Traffic 720 | 0.565 | 0.464 | 0.486 | 0.513 |
+| ECL 720 | 0.231 | 0.204 | 0.201 | 0.209 |
+| Weather 336 | 0.286 | 0.275 | 0.262 | 0.314 |
+| Weather 720 | 0.371 | 0.354 | 0.344 | 0.388 |
+| Exchange 336 | 0.372 | 0.330 | | 0.323 |
+| Exchange 720 | 1.859 | 0.857 | | 0.836 |
+| PEMS07 96 | 0.131 | 0.122 | 0.103 | 0.225 |
+
+Four causes:
+
+1. **The level of long forecasts.** On ECL and Traffic at 720 steps and on Exchange at 336 and 720, the trained model
+   is worse on the test split than the anchor it starts from. `scripts/band_change.py` splits the change that the
+   trained corrections make to the MSE over the frequency bins of the horizon (the orthonormal DFT, so the bins add up
+   to the change). Bin 0 (DC) is the mean of the correction over the horizon: a shift of the forecast's level. On the
+   checkpoints of the CPU tests it carries almost all of the change, where the corrections help and where they hurt
+   (ECL and Traffic are too large for CPU runs):
+
+   | Setting | Split | Change of the MSE | DC bin | Bins 1-2 | Bins 3 and up |
+   | --- | --- | ---: | ---: | ---: | ---: |
+   | ETTh2 720 | validation | +4.01% | +3.60% | +0.26% | +0.15% |
+   | Exchange 720 | training | -32.38% | -25.88% | -5.21% | -1.29% |
+   | Exchange 720 | test | +89.90% | +72.53% | +14.11% | +3.26% |
+   | Weather 96 | validation | -10.13% | -7.97% | -1.97% | -0.19% |
+   | ETTm1 96 | validation | -8.70% | -4.91% | -3.49% | -0.30% |
+
+   The level that the training split teaches holds on the later splits of Weather and ETTm1. It does not hold on
+   Exchange (exchange rates drift like a random walk) or on ETTh at 720 steps. Over a long horizon a level error enters
+   every step of the MSE: a shift of one standard deviation doubles the MSE at any horizon, so the MSE rewards fitting
+   the level of the training split. On ETTh1 and ETTh2 at 96 steps the checkpoints after 50 to 100 steps lower the
+   validation MSE by 3.0% and 2.0% and raise the test MSE by 3.2% and 4.6%, mostly through the lowest bins; on ETTh2 the
+   training MSE of that checkpoint is even 10.8% above the anchor's. There the validation split picks one of the early,
+   noisy checkpoints.
+2. **Weather's cycle.** The anchor's cycle is fixed on the standardised scale, and the daily cycle of Weather changes
+   its amplitude with the season ([From the second to the third version](#from-the-second-to-the-third-version)).
+   Without its cycle the anchor's test MSE falls at every horizon (0.292 against 0.314 at 336 steps, 0.364 against
+   0.388 at 720), while its validation MSE rises (0.642 against 0.599 at 336, 0.762 against 0.723 at 720).
+3. **Traffic's 862 sensors.** The corrections see 8 neighbours of every variable and one core token; S-Mamba and
+   iTransformer mix all variables in every layer. Traffic is where S-Mamba leads at every horizon (+6% to +22%), and
+   where the anchor is weakest (0.473 at 96 steps).
+4. **PEMS07's normalisation.** The defaults use RevIN on every dataset; S-Mamba runs PEMS07 without normalisation, and
+   so does the anchor best there (validation MSE 0.193 against 0.228 at 96 steps). [Normalisation](#normalisation) has
+   why the method keeps one setting.
+
+What the literature offers:
+
+- **FreDF** ([Wang et al., ICLR 2025](https://arxiv.org/abs/2402.02399)): the MSE of a direct forecast treats the
+  steps of the horizon as independent, while they are autocorrelated. FreDF mixes in the error of the forecast's
+  frequency components, `(1 - b) MSE + b mean |F(e)|` with the DFT `F` of the error over the horizon (`b = 0.8` for
+  ETTh1 in its code); it lowered iTransformer's average MSE by 9.6% on Weather, 3.4% on ECL and 1.6% on Traffic. The
+  level is one of `H / 2 + 1` bins there, so the term weighs the level less the longer the horizon: a level error of
+  one standard deviation adds 44%, 21% and 8% to it at 12, 96 and 720 steps, against about 100% to the MSE.
+  `--freq_loss b` uses it in the forecast loss and in the auxiliary loss of the base forecast.
+- **PRReg** ([Han et al., 2023](https://arxiv.org/abs/2304.05206)): channel-dependent models fit the training split
+  better and drift more on later splits than channel-independent ones. PRReg predicts the residual from the last value
+  and adds weight decay, tuned from 1e-6 to 1. The corrections of DLTNet are already residuals, of the anchor;
+  `--weight_decay` adds AdamW's decoupled weight decay.
+- **SAN** ([Liu et al., NeurIPS 2023](https://papers.neurips.cc/paper_files/paper/2023/file/2e19dab94882bc95ed094c4399cfda02-Paper-Conference.pdf))
+  predicts the level of every slice of the horizon with a separate small model, and **FAN**
+  ([Ye et al., NeurIPS 2024](https://arxiv.org/abs/2409.20371)) takes the dominant frequencies out of every window
+  (Weather's changing cycle). Both change the normalisation; not tried here.
+- **TQNet** ([Lin et al., ICML 2025](https://arxiv.org/abs/2505.12917)) uses one learning rate per dataset group (1e-3
+  on ETT, 3e-3 elsewhere) and output dropout 0.5 on the small datasets; the method keeps one configuration.
+
+<!-- freq -->
+(screen results)
+<!-- /freq -->
 
 ## Why the model changed
 
@@ -507,6 +606,8 @@ loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: +
 | `scripts/download_data.sh` | fetch the datasets into `data/` |
 | `scripts/train.sh`, `scripts/train_all.sh` | one dataset at its horizons; every dataset |
 | `scripts/results_table.py` | the tables of `results/results.tsv` (`--readme`: into this file; `--file`, `--device`: other runs) |
+| `scripts/compare_runs.py` | two labels of a result file, setting by setting: the validation MSE first, then the test MSE |
+| `scripts/band_change.py` | the change of the MSE that a run's corrections make, over the frequency bins of the horizon |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
 | `src/layers/DLTNet_anchor.py` | the anchor: the cycle and the linear map in closed form |
 | `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |
@@ -515,9 +616,10 @@ loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: +
 | `src/layers/DLT_layers.py` | the neighbour selection (`select_neighbours`) |
 | `src/data_provider/data_loader.py` | datasets, splits, scaling and windows |
 | `src/exp/exp_forecast.py` | training (joint or two-stage), validation and test |
-| `src/utils/losses.py` | the lag-aligned residual loss |
+| `src/utils/losses.py` | the lag-aligned residual loss and the forecast loss (MSE, or FreDF's with `--freq_loss`) |
 | `src/configs/` | the options of `run.py` |
 | `results/results.tsv` | one row per run |
+| `results_gpu.tsv`, `results_gpu_v3.tsv` | the GPU runs of the first and the third version |
 
 ## Notes
 
