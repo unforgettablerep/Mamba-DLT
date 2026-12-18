@@ -180,9 +180,10 @@ of the last 20, 30 or 50%, or forward chaining) is better without normalisation 
 The baselines choose the normalisation per dataset. TQNet runs PEMS03, PEMS04 and PEMS07 without RevIN
 ([its scripts](https://github.com/ACAT-SCUT/TQNet)), and the S-Mamba runs of the mambadlt repository used no
 normalisation on PEMS04 and PEMS07. `--use_norm 0` does the same here, but a choice per dataset is not a configuration
-of the method, and the tables do not use it. The choice matters most on PEMS. On PEMS04 at 96 steps, the second version
-reached a validation MSE of 0.187 with RevIN. A channel-independent model with the cycle and without normalisation
-reached 0.127 (test MSE 0.136; S-Mamba 0.123).
+of the method, and the tables do not use it. The choice matters most on PEMS. On PEMS04 at 96 steps (at most six
+epochs, cut off in the fourth by a restart of the machine), the third version reached a validation MSE of 0.105 with
+RevIN (test MSE 0.122) and 0.091 without normalisation (test MSE 0.100; S-Mamba, without normalisation, 0.123). The
+second version had reached 0.187 with RevIN (test MSE 0.189).
 
 ## Datasets
 
@@ -236,6 +237,7 @@ reached 0.127 (test MSE 0.136; S-Mamba 0.123).
 | `--use_norm` | 1 | per-window normalisation (RevIN without affine); 0: none, for the anchor too ([Normalisation](#normalisation)) |
 | `--dn_anchor` | `probe` | `probe`: start from the closed-form anchor; `none`: start as the second version (cycle and linear map learned from scratch) |
 | `--dn_anchor_lr` | 0 | learning rate of the anchor's cycle and linear map, a multiple of `--learning_rate` (0: fixed) |
+| `--dn_ncycle` | `none` | a second cycle, in the normalised window: `fit` (fitted with the anchor), `train` (a correction from zero) |
 | `--warmup` | 1 | the learning rate rises linearly from 0 over the first epoch (0: off) |
 | `--val_steps` | 50 | also validate every N training steps (0: after every epoch only); the patience stays in epochs |
 | `--dn_lead` | 0 | lead segments: the last `tau` values of a neighbour (the horizon steps it leads) in its key and value in the mixer |
@@ -401,6 +403,8 @@ test MSE is shown for reference. Validation MSE of the anchor alone (epoch 0) an
 | ETTm2 96 | 0.119 | 0.117 | -2.1% | epoch 1, step 200 |
 | Exchange 96 | 0.129 | 0.125 | -3.2% | epoch 1 |
 | Exchange 720 | 1.087 | 1.110 | +2.1% | epoch 3 |
+| Weather 96 | 0.436 | 0.392 | -10.1% | epoch 7, step 300 |
+| PEMS04 96 ‡ | 0.195 | 0.105 | -46.2% | epoch 4, step 150 |
 | PEMS08 96 † | 0.342 | 0.238 | -30.4% | epoch 5 |
 
 Test MSE of the anchor alone (`--train_epochs 0`), of the third version and of the earlier runs:
@@ -415,25 +419,44 @@ Test MSE of the anchor alone (`--train_epochs 0`), of the third version and of t
 | ETTm2 96 | 0.170 | 0.167 | -2.0% |  | 0.179 |
 | Exchange 96 | 0.081 | 0.083 | +1.4% | 0.085 | 0.087 |
 | Exchange 720 | 0.836 | 1.588 | +89.9% | 1.692 | 0.857 |
+| Weather 96 | 0.210 | 0.167 | -20.3% | 0.156 | 0.168 |
+| PEMS04 96 ‡ | 0.231 | 0.122 | -47.1% | 0.189 | 0.123 |
 | PEMS08 96 † | 0.323 | 0.201 | -37.8% | 0.244 | 0.282 |
 
 † At most six epochs (`--train_epochs 6`), with the validation MSE still falling, and checks after every epoch only
 (`--val_steps 0`).
+‡ At most six epochs (`--train_epochs 6`), with checks every 50 steps. A restart of the machine ended the run in its
+fourth epoch, with the validation MSE still falling; the best checkpoint until then was tested.
 
 - **Where the anchor is hard to beat.** On ETTh1 and ETTh2 the best checkpoints come after 50 to 100 steps, and the
   test MSE stays within 5% of the anchor's (-0.6% to +4.6%). The validation split picks these checkpoints; on the test
   split the anchor alone would have been better on three of the four settings. Even so, the third version is ahead of
   the second version on all four, and of S-Mamba on all but ETTh2 at 96 steps (0.298 against 0.296).
-- **Where the neighbours help.** The corrections took 10% off the anchor's test MSE on ETTm1 at 96 steps and 38% on
-  PEMS08. On PEMS08 the third version is 18% below the second version and 29% below S-Mamba.
+- **Where the neighbours help.** The corrections took 10% off the anchor's test MSE on ETTm1 at 96 steps, 38% on
+  PEMS08 and 47% on PEMS04. On PEMS08 the third version is 18% below the second version and 29% below S-Mamba; on
+  PEMS04 it is 35% below the second version and level with S-Mamba (0.122 against 0.123), which ran without
+  normalisation there (see [Normalisation](#normalisation)).
 - **Exchange at 720 steps.** The 41 validation windows chose a checkpoint of the third epoch, whose test MSE is twice
   the anchor's (1.588 against 0.836). The first and second versions did no better (1.494 and 1.692).
+- **Weather.** On the test split the third version is 7% above the second version (0.167 against 0.156) and level with
+  S-Mamba (0.168); on the validation split it is 2% above the second version (0.392 against 0.384). The anchor's cycle
+  is fixed on the standardised scale, and Weather's daily cycle changes its amplitude with the season: the test split
+  (October to December) lies furthest from the training split (January to September). Without its cycle, the anchor's
+  validation MSE rises by 10% (0.482 against 0.436), but its test MSE falls by 7% (0.195 against 0.210).
 - **Lead segments** (`--dn_lead 1`) gave the validation MSE of the defaults on ETTh1 and ETTh2 (within 0.3 points of
-  change) and a higher one on PEMS08 at 96 steps (0.243 against 0.238 after six epochs), at 1.4 times the time per
-  epoch. They stay off.
+  change) and a higher one on PEMS08 at 96 steps (0.243 against 0.238 after six epochs; test MSE 0.203 against 0.201),
+  at 1.4 to 1.6 times the time per epoch. They stay off.
 - **Level statistics** (`--dn_stats 1`) show the model the level that RevIN takes out. They changed the validation MSE
   by -5.2% on ETTh1 at 96 steps and -13.0% at 720, +5.5% on ETTh2 at 96 and +1.4% at 720, -1.8% on Exchange at 96 and
   +37.6% at 720: +4.1% on average, against -0.4% for the defaults on the same settings. They stay off.
+- **A cycle in the normalised window** (`--dn_ncycle`), CycleNet's, scales with the window's standard deviation. Fitted
+  with the linear map in closed form (`fit`), it changed the anchor's validation MSE by -2.8% on Weather, -4.2% on
+  ETTm1, +0.2% on ETTh1, +1.0% on ETTh2, 0.0% on ETTm2 and Solar, +1.2% on PEMS08 and +1.7% on PEMS04 at 96 steps. In
+  place of the cycle on the standardised scale it raised PEMS08's by 40% and Solar's by 69%: a flat window, at night,
+  gives it no amplitude to scale. After training, `fit` changed the validation MSE of the defaults by +0.8% on ETTh1,
+  +1.4% on ETTh2, -0.3% on ETTm1 and -1.2% on Weather (test MSE 0.167, unchanged). `train`, a correction that starts at
+  zero, changed it by -0.6% on Weather (test MSE 0.163) and +4.2% on PEMS08, and by at most 0.3% on the six other
+  settings of the tables above: +0.5% on average. It stays off.
 <!-- /tests -->
 
 ## Using the model in your own code

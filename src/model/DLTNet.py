@@ -9,6 +9,7 @@ from src.layers.DLTNet_mamba import Cycles, TemporalEncoder
 from src.layers.DLTNet_mixer import BACKBONES, NeighbourMixer
 
 ANCHORS = ("probe", "none")
+NCYCLES = ("none", "train", "fit")
 
 
 class Model(nn.Module):
@@ -19,6 +20,9 @@ class Model(nn.Module):
        normalisation and added back to the forecast after it, and a linear map of the window shared by the variables
        (a ridge regression in closed form); fixed in training with --dn_anchor_lr 0. The MLP's last layer, the mixer's
        head and the transfer's coefficients then start at zero: the untrained model is the anchor's forecaster.
+       --dn_ncycle: a second cycle, in the normalised window (CycleNet's place: taken out of the normalised window and
+       added to the normalised forecast, so that it scales with the window's standard deviation), fitted with the linear
+       map in closed form and fixed with it (fit) or a correction that starts at zero (train);
        --dn_anchor none: the cycle is learned from zero and taken out of the normalised window (CycleNet), and the linear
        map is trained from PyTorch's initialisation (the second version);
     1. base: per-window normalisation (RevIN without affine; --use_norm), then the linear map of the window plus an MLP
@@ -62,6 +66,13 @@ class Model(nn.Module):
         # where the cycle is taken out: of the standardised series before the normalisation (the anchor's cycle) or of the
         # normalised window (learned from zero, CycleNet: --dn_anchor none)
         self.cycle_space = "raw" if self.anchor == "probe" else "norm"
+        # with the anchor, a second cycle in the normalised window (--dn_ncycle): fitted with the anchor or trained from zero
+        self.ncycle = getattr(configs, "dn_ncycle", "none")
+        if self.ncycle not in NCYCLES:
+            raise ValueError("--dn_ncycle must be one of {}, got {}".format(NCYCLES, self.ncycle))
+        if self.ncycle != "none" and self.anchor != "probe":
+            raise ValueError("--dn_ncycle needs --dn_anchor probe (with --dn_anchor none the cycle already lies in the normalised window)")
+        self.ncycles = Cycles(configs.enc_in, W) if self.ncycle != "none" and self.cycles is not None else None
         self.transfer_kind = getattr(configs, "dn_transfer", "basis")
         if self.transfer_kind not in TRANSFERS:
             raise ValueError("--dn_transfer must be one of {}, got {}".format(TRANSFERS, self.transfer_kind))
@@ -147,12 +158,14 @@ class Model(nn.Module):
     def branch_parameters(self):
         """The transfer: lag kernels, coefficients, their MLPs and the per-step gains."""
         for name, p in self.named_parameters():
-            if not name.startswith(("linear.", "mlp.", "mixer.", "temporal.", "cycles.")):
+            if not name.startswith(("linear.", "mlp.", "mixer.", "temporal.", "cycles.", "ncycles.")):
                 yield p
 
     def anchor_parameters(self):
-        """The anchor's part of the model (--dn_anchor probe): the linear map and the cycle."""
-        return [p for name, p in self.named_parameters() if name.startswith(("linear.", "cycles."))]
+        """The anchor's part of the model (--dn_anchor probe): the linear map and the cycle (and with --dn_ncycle fit, the
+        cycle of the normalised window)."""
+        parts = ("linear.", "cycles.", "ncycles.") if self.ncycle == "fit" else ("linear.", "cycles.")
+        return [p for name, p in self.named_parameters() if name.startswith(parts)]
 
     def backbone_parameters(self):
         """The base: every parameter outside the transfer."""
@@ -173,12 +186,16 @@ class Model(nn.Module):
         values = getattr(train_data, "values", getattr(train_data, "data_x", train_data))
         if self.anchor == "probe":
             W = self.cycles.W if self.cycles is not None else 1
-            a = probe(values, getattr(train_data, "offset", 0), self.seq_len, self.pred_len, W, self.use_norm)
+            a = probe(values, getattr(train_data, "offset", 0), self.seq_len, self.pred_len, W, self.use_norm,
+                      ncycle=self.ncycle == "fit" and self.ncycles is not None)
             if self.cycles is not None:
                 self.cycles.q.copy_(torch.as_tensor(a["cycle"]))
+            if a["ncycle"] is not None:
+                self.ncycles.q.copy_(torch.as_tensor(a["ncycle"]))
             self.linear.weight.copy_(torch.as_tensor(a["weight"]))
             self.linear.bias.copy_(torch.as_tensor(a["bias"]))
-            print("[DLTNet] anchor: cycle {}, linear map (training MSE {:.4f})".format("of {} steps".format(W) if W > 1 else "none", a["train_mse"]))
+            print("[DLTNet] anchor: cycle {}{}, linear map (training MSE {:.4f})".format(
+                "of {} steps".format(W) if W > 1 else "none", " and one in the normalised window" if a["ncycle"] is not None else "", a["train_mse"]))
         if hasattr(self, "prepared"):
             self.prepared.fill_(True)
         if not hasattr(self, "idx"):
@@ -234,7 +251,7 @@ class Model(nn.Module):
     def forecast(self, x_enc, x_mark_enc=None, start=None):
         x = x_enc.permute(0, 2, 1)
         # x: [B, C, T]
-        cyc = query = None
+        cyc = query = nq = ncyc = None
         raw = self.cycle_space == "raw"
         if self.cycles is not None:
             if start is None:
@@ -243,6 +260,9 @@ class Model(nn.Module):
             cyc = self.cycles.segment(start + x.shape[-1], self.pred_len)
             if raw:                                                        # the cycle of the standardised series
                 x = x - query
+            if self.ncycles is not None:                                   # and the cycle of the normalised window
+                nq = self.ncycles.segment(start, x.shape[-1])
+                ncyc = self.ncycles.segment(start + x.shape[-1], self.pred_len)
         if self.use_norm:
             mu = x.mean(-1, keepdim=True).detach()
             sd = x.std(-1, keepdim=True).detach() + 1e-5
@@ -253,6 +273,8 @@ class Model(nn.Module):
             self._check_prepared()
         if query is not None and not raw:                                  # the cycle of the normalised window
             xn = xn - query
+        if nq is not None:
+            xn = xn - nq
         stats = marks = None
         if self.backbone != "ci":                                          # level: where 0 (the cycle) lies in the normalised window
             stats = torch.cat([mu, sd.log(), 3 * torch.tanh(-mu / (3 * sd))], dim=-1)
@@ -268,6 +290,8 @@ class Model(nn.Module):
                 y = y + self.g_pred * f_pred
         if cyc is not None and not raw:                                    # forecasts of the residual, plus the cycle
             y, y0 = y + cyc, y0 + cyc
+        if ncyc is not None:
+            y, y0 = y + ncyc, y0 + ncyc
         y, y0 = y * sd + mu, y0 * sd + mu
         if cyc is not None and raw:
             y, y0 = y + cyc, y0 + cyc

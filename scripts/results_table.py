@@ -9,9 +9,9 @@
     python scripts/results_table.py --file results/results_gpu_v3.tsv --anchor probe     only the third version
 
 Reads the result rows; for a setting run more than once, the last row counts. Results of different devices are not
-mixed, nor those of different configurations (--dn_backbone, --dn_cycle, --dn_anchor; rows without them come from the
-first version: ci, no cycle, no anchor, and rows without --dn_anchor from the second): a file with more than one needs
---device, --backbone, --cycle or --anchor. Writes README.md only with --readme.
+mixed, nor those of different configurations (--dn_backbone, --dn_cycle, --dn_anchor, --dn_ncycle; rows without them
+come from the first version: ci, no cycle, no anchor, and rows without --dn_anchor from the second): a file with more
+than one needs --device, --backbone, --cycle, --anchor or --ncycle. Writes README.md only with --readme.
 """
 import argparse
 import csv
@@ -26,13 +26,13 @@ from src.data_provider.data_loader import DATASETS, LONG, SHORT
 
 
 def configuration(row):
-    """(backbone, cycle, anchor) of a result row; rows of the first version have none of them: ("ci", "0", "none"), and
-    rows of the second version no anchor"""
+    """(backbone, cycle, anchor, ncycle) of a result row; rows of the first version have none of them: ("ci", "0", "none",
+    "none"), rows of the second version no anchor, and earlier rows of the third no ncycle"""
     args = json.loads(row.get("args") or "{}")
-    return args.get("dn_backbone", "ci"), str(args.get("dn_cycle", 0)), args.get("dn_anchor", "none")
+    return args.get("dn_backbone", "ci"), str(args.get("dn_cycle", 0)), args.get("dn_anchor", "none"), args.get("dn_ncycle", "none")
 
 
-def load(path, seed, dn_train, des, device, backbone="", cycle="", anchor=""):
+def load(path, seed, dn_train, des, device, backbone="", cycle="", anchor="", ncycle=""):
     """{(dataset, pred_len): (mse, mae)} of the matching rows, the last one per setting, and the devices and
     configurations of those rows"""
     out, devices, configs = {}, set(), set()
@@ -40,7 +40,7 @@ def load(path, seed, dn_train, des, device, backbone="", cycle="", anchor=""):
         for row in csv.DictReader(f, delimiter="\t"):
             config = configuration(row)
             if row["seed"] == str(seed) and row["dn_train"] == dn_train and row["des"] == des and device in ("", row["device"]) \
-                    and backbone in ("", config[0]) and cycle in ("", config[1]) and anchor in ("", config[2]):
+                    and backbone in ("", config[0]) and cycle in ("", config[1]) and anchor in ("", config[2]) and ncycle in ("", config[3]):
                 out[(row["dataset"], int(row["pred_len"]))] = (float(row["mse"]), float(row["mae"]))
                 devices.add(row["device"])
                 configs.add(config)
@@ -59,6 +59,12 @@ def table(results, horizons):
     return "\n".join(lines)
 
 
+def describe(config):
+    """the options of a configuration (--dn_ncycle only when it is on)"""
+    text = "--dn_backbone {} --dn_cycle {} --dn_anchor {}".format(*config[:3])
+    return text + (" --dn_ncycle {}".format(config[3]) if config[3] != "none" else "")
+
+
 def main():
     parser = argparse.ArgumentParser(description="tables of results/results.tsv")
     parser.add_argument("--file", default=os.path.join(ROOT, "results", "results.tsv"))
@@ -69,16 +75,17 @@ def main():
     parser.add_argument("--backbone", default="", help="only the runs with this --dn_backbone (ci, mixer, mamba)")
     parser.add_argument("--cycle", default="", help="only the runs with this --dn_cycle (0, 1)")
     parser.add_argument("--anchor", default="", help="only the runs with this --dn_anchor (probe, none)")
+    parser.add_argument("--ncycle", default="", help="only the runs with this --dn_ncycle (none, train, fit)")
     parser.add_argument("--readme", action="store_true", help="write the tables into README.md")
     args = parser.parse_args()
-    results, devices, configs = load(args.file, args.seed, args.dn_train, args.des, args.device, args.backbone, args.cycle, args.anchor)
+    results, devices, configs = load(args.file, args.seed, args.dn_train, args.des, args.device, args.backbone, args.cycle, args.anchor, args.ncycle)
     if len(devices) > 1:
         sys.exit("{} holds runs on {}: choose one device with --device".format(args.file, " and ".join(sorted(devices))))
     if len(configs) > 1:
-        sys.exit("{} holds runs of {}: choose one with --backbone, --cycle and --anchor".format(
-            args.file, " and ".join("--dn_backbone {} --dn_cycle {} --dn_anchor {}".format(*c) for c in sorted(configs))))
+        sys.exit("{} holds runs of {}: choose one with --backbone, --cycle, --anchor and --ncycle".format(
+            args.file, " and ".join(describe(c) for c in sorted(configs))))
     about = ["device: {}".format(min(devices))] if devices else []
-    about += ["--dn_backbone {} --dn_cycle {} --dn_anchor {}".format(*min(configs))] if configs else []
+    about += [describe(min(configs))] if configs else []
     parts = ["Each cell gives MSE / MAE{}.".format(" ({})".format(", ".join(about)) if about else "")]
     for horizons in (LONG, SHORT):
         t = table(results, horizons)

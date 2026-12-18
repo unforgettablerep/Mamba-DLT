@@ -34,6 +34,10 @@ def add_dltnet_parser(parser):
                              "(the mean at every phase, taken out of the standardised series) and linear map (src/layers/DLTNet_anchor.py); "
                              "none: the cycle learned from zero and taken out of the normalised window (CycleNet), the linear map at "
                              "PyTorch's initialisation")
+    parser.add_argument("--dn_ncycle", default="none", choices=["none", "train", "fit"],
+                        help="with --dn_anchor probe, a second cycle in the normalised window (CycleNet's place; it scales with the "
+                             "window's standard deviation): fit: fitted with the anchor's linear map in closed form and part of the "
+                             "anchor; train: a correction that starts at zero; none: off")
     parser.add_argument("--dn_anchor_lr", type=float, default=0.0,
                         help="learning rate of the anchor's linear map and cycle, a multiple of --learning_rate (0: fixed, the default)")
     parser.add_argument("--dn_transfer", type=str, default="basis", choices=list(TRANSFERS),
