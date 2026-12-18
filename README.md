@@ -128,27 +128,29 @@ its new rows do not get these two.
 ### On a GPU
 
 `--device auto` (the default) trains on CUDA when PyTorch sees a GPU, and `--device cuda` stops if it does not. GPU runs
-are not bit-identical to CPU runs, so give them a result file of their own:
+are not bit-identical to CPU runs, so give them a result file of their own. Start a new file for this version: its rows
+have the validation MSE (`val_mse`, `anchor_val_mse`), and a file begun by an earlier version keeps its columns.
 
 ```bash
-export ARGS="--device cuda --result_file results/results_gpu_v3.tsv"   # read by scripts/train.sh
+export ARGS="--device cuda --result_file results/results_gpu_v3b.tsv"  # read by scripts/train.sh
 bash scripts/train.sh PEMS04                               # one dataset at its horizons
 CUDA_VISIBLE_DEVICES=1 bash scripts/train.sh Traffic       # on another card
 bash scripts/train_all.sh                                  # every dataset
-python scripts/results_table.py --file results/results_gpu_v3.tsv
+python scripts/results_table.py --file results/results_gpu_v3b.tsv
 ```
 
 Variants go into the same file under their own label (`--des`), and the table takes the label:
 
 ```bash
-R="--device cuda --result_file results/results_gpu_v3.tsv"
+R="--device cuda --result_file results/results_gpu_v3b.tsv"
 ARGS="$R --des v2 --dn_anchor none --warmup 0 --val_steps 0" bash scripts/train_all.sh    # the second version
 ARGS="$R --des nonorm --use_norm 0" bash scripts/train.sh PEMS04     # the baselines' choice on PEMS03/04/07, not the method
 ARGS="$R --des mamba --dn_backbone mamba" bash scripts/train_all.sh  # the Mamba-2 temporal path
-python scripts/results_table.py --file results/results_gpu_v3.tsv --des v2
+python scripts/results_table.py --file results/results_gpu_v3b.tsv --des v2
+python scripts/compare_runs.py --file results/results_gpu_v3b.tsv --base "" --new v2    # against the defaults (no label)
 ```
 
-`results_gpu.tsv` at the repository root holds the GPU runs of the first version.
+`results_gpu.tsv` and `results_gpu_v3.tsv` at the repository root hold the GPU runs of the first and the third version.
 
 ## Normalisation
 
@@ -288,8 +290,8 @@ Not finished yet: ETTm1, ETTm2, Weather, ECL, Traffic, Solar, PEMS07.
 
 `results_gpu_v3.tsv` at the repository root holds the GPU runs of the third version (the defaults, code 1004d69): all
 52 settings, seed 2021, look-back 96. Below, the test MSE averaged over the four horizons, against S-Mamba (the same
-loaders, seed 2021, on an RTX 4090) and TQNet (ICML 2025), the strongest of the recent models with these settings (the
-averages of its Table 2, look-back 96):
+loaders, seed 2021, on an RTX 4090) and TQNet (ICML 2025), a recent state-of-the-art model reported with these
+settings (the averages of its Table 2, look-back 96):
 
 | Dataset | DLTNet v3 | S-Mamba | Change | TQNet (paper) | Change |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -343,7 +345,8 @@ Four causes:
    the level of the training split. On ETTh1 and ETTh2 at 96 steps the checkpoints after 50 to 100 steps lower the
    validation MSE by 3.0% and 2.0% and raise the test MSE by 3.2% and 4.6%, mostly through the lowest bins; on ETTh2 the
    training MSE of that checkpoint is even 10.8% above the anchor's. There the validation split picks one of the early,
-   noisy checkpoints.
+   noisy checkpoints. The shift comes from the window, not from constant terms: with the output biases of the MLP and
+   the mixer set to zero, the trained model of Exchange at 720 steps is still 94.9% above the anchor on the test split.
 2. **Weather's cycle.** The anchor's cycle is fixed on the standardised scale, and the daily cycle of Weather changes
    its amplitude with the season ([From the second to the third version](#from-the-second-to-the-third-version)).
    Without its cycle the anchor's test MSE falls at every horizon (0.292 against 0.314 at 336 steps, 0.364 against
@@ -376,7 +379,56 @@ What the literature offers:
   on ETT, 3e-3 elsewhere) and output dropout 0.5 on the small datasets; the method keeps one configuration.
 
 <!-- freq -->
-(screen results)
+Tests of `--freq_loss 0.8` on one CPU thread, seed 2021. The validation MSE of the best checkpoint decides; the test
+MSE is shown for reference (development data). The defaults of ETTh1, ETTh2 and Exchange at 336 steps and of ETTm2 and
+Weather at 720 are new runs; the others are those of the tests above:
+
+| Setting | Anchor | Defaults | `--freq_loss 0.8` | Change | Test: defaults | Test: `--freq_loss 0.8` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ETTh1 96 | 0.6894 | 0.6685 | 0.6714 | +0.43% | 0.3835 | 0.3736 |
+| ETTh1 336 | 1.2691 | 1.2650 | 1.2645 | -0.04% | 0.4604 | 0.4590 |
+| ETTh1 720 | 1.5360 | 1.5372 | 1.5398 | +0.17% | 0.4716 | 0.4831 |
+| ETTh2 96 | 0.2062 | 0.2020 | 0.2010 | -0.49% | 0.2979 | 0.2912 |
+| ETTh2 336 | 0.3520 | 0.3520 | 0.3538 | +0.51% | 0.4116 | 0.4104 |
+| ETTh2 720 | 0.5943 | 0.6182 | 0.6136 | -0.74% | 0.4138 | 0.4140 |
+| ETTm1 96 | 0.3928 | 0.3586 | 0.3545 | -1.15% | 0.3032 | 0.3056 |
+| ETTm2 96 | 0.1191 | 0.1165 | 0.1151 | -1.21% | 0.1669 | 0.1697 |
+| ETTm2 720 | 0.2814 | 0.2774 | 0.2771 | -0.10% | 0.3937 | 0.3878 |
+| Exchange 96 | 0.1290 | 0.1249 | 0.1216 | -2.64% | 0.0826 | 0.0804 |
+| Exchange 336 | 0.3834 | 0.3617 | 0.3604 | -0.34% | 0.3527 | 0.3373 |
+| Exchange 720 | 1.0874 | 1.1100 | 1.2291 | +10.73% | 1.5876 | 1.3006 |
+| Weather 96 | 0.4362 | 0.3920 | 0.3887 | -0.84% | 0.1672 | 0.1605 |
+| Weather 720 | 0.7229 | 0.6841 | 0.6769 | -1.05% | 0.3721 | 0.3673 |
+| PEMS08 96 † | 0.3424 | 0.2384 | 0.2365 | -0.79% | 0.2011 | 0.2003 |
+
+† Six epochs (`--train_epochs 6`), checks after every epoch only (`--val_steps 0`).
+
+- **Validation.** The validation MSE fell on 11 of the 15 settings, by 0.04% to 2.64%, and rose on 4. The mean change
+  is +0.16% because of Exchange at 720 steps (+10.73%): with 41 validation windows, the checks of the defaults range
+  from 1.11 to 1.57. Without that setting the mean is -0.59%. A step is kept for its mean validation change, so
+  `--freq_loss` stays off for now.
+- **Test** (development data). The test MSE fell on 11 of the 15 settings and by 2.2% on average: on Exchange by 2.7%
+  to 18.1% (1.301 against 1.588 at 720 steps), on Weather by 4.0% at 96 steps (0.161 against 0.167; MAE 0.214 against
+  0.223) and by 1.3% at 720. It rose on ETTm1 and ETTm2 at 96 steps (+0.8%, +1.7%), on ETTh1 at 720 (+2.4%) and on
+  ETTh2 at 720 (+0.05%).
+- **The level.** The frequency loss shrinks the level shift where it hurts and keeps it where it helps. On the test
+  split of Exchange the DC bin's part of the change falls from +5.87% to +2.71% at 336 steps and from +72.53% to
+  +43.38% at 720; on Weather at 96 steps it goes from -13.92% to -15.43%.
+- **The GPU benchmark decides.** The settings furthest behind (ECL, Traffic, Solar, PEMS07) are too large for CPU runs,
+  and their validation splits are the largest. Every result row now has the validation MSE, so both configurations can
+  be compared over all 52 settings by the same rule: `--freq_loss 0.8` becomes the default if it lowers the mean
+  validation MSE.
+
+```bash
+R="--device cuda --result_file results/results_gpu_v3b.tsv"
+ARGS="$R --des v3" bash scripts/train_all.sh                       # the defaults, with the validation MSE in every row
+ARGS="$R --des fredf --freq_loss 0.8" bash scripts/train_all.sh    # FreDF
+python scripts/compare_runs.py --file results/results_gpu_v3b.tsv --base v3 --new fredf
+```
+
+The 52 settings of `results_gpu_v3.tsv` took 3.9 hours of training. `--weight_decay` (PRReg's regulariser) was not
+tested: AdamW shrinks a weight by `lr x wd` per step (3e-4 at `wd = 0.1`), and on ETTh and Exchange the validation
+picks checkpoints within the first few hundred steps.
 <!-- /freq -->
 
 ## Why the model changed
