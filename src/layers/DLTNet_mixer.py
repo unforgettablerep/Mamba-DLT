@@ -12,10 +12,11 @@ attend to
     the time-mark tokens (calendar features of the window, on the datasets with time stamps);
 then a feed-forward layer per token. With --dn_global a block also lets every variable attend to all variables after
 its neighbours (full attention over the C tokens, as in iTransformer: a pre-norm residual layer between the two, its
-output starting at zero), for the dependencies the k neighbours miss (src/model/DLTNet.py: where k < C - 1). A linear head maps each token to the horizon; it starts at zero, so the mixer
-adds a correction to the channel-independent forecast and the model starts as --dn_backbone ci. The neighbour attention
-costs C (k + 2 + marks) pairs instead of C^2, so PEMS07 and Traffic (883 and 862 variables) train like the smaller
-datasets; --dn_global adds the C^2 pairs (as memory-efficient attention where the device has it).
+output starting at zero), for the dependencies the k neighbours miss. A linear head maps each token to the horizon; it
+starts at zero, so the mixer adds a correction to the channel-independent forecast and the model starts as
+--dn_backbone ci. The neighbour attention costs C (k + 2 + marks) pairs instead of C^2, so PEMS07 and Traffic (883 and
+862 variables) train like the smaller datasets; --dn_global adds the C^2 pairs (as memory-efficient attention where the
+device has it).
 """
 import math
 

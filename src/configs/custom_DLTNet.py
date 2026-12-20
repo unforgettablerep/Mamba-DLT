@@ -20,7 +20,7 @@ def add_dltnet_parser(parser):
     parser.add_argument("--dn_cores", type=int, default=1, help="core tokens of the mixer: attention-weighted means of all variables")
     parser.add_argument("--dn_global", type=int, default=0,
                         help="1: in every mixer block, every variable also attends to all variables (full attention, as in iTransformer), "
-                             "after its neighbours and their lags; only where the --dlt_k neighbours are not already all the other variables")
+                             "after its neighbours and their lags (on every dataset)")
     parser.add_argument("--dn_stats", type=int, default=0,
                         help="window mean, log standard deviation and level (where the cycle lies in the normalised window) in the mixer tokens (1 = on)")
     parser.add_argument("--dn_marks", type=int, default=0,
@@ -30,15 +30,16 @@ def add_dltnet_parser(parser):
     parser.add_argument("--dn_tblocks", type=int, default=1, help="bidirectional Mamba-2 blocks of the temporal path")
     parser.add_argument("--dn_state", type=int, default=16, help="state size of the Mamba-2 layers")
     parser.add_argument("--dn_cycle", type=int, default=1,
-                        help="learnable cycle of every variable over the period of the dataset, taken out of the window and added back to the "
-                             "forecast (residual cycle forecasting), and its segment at the phase of the window in the mixer tokens (1 = on)")
+                        help="cycle of every variable over a week (the anchor: a day plus the days of the week as far as they repeat), taken "
+                             "out of the window and added back to the forecast (residual cycle forecasting), and its segment at the phase "
+                             "of the window in the mixer tokens (1 = on)")
     parser.add_argument("--dn_anchor", default="probe", choices=["probe", "none"],
                         help="probe: the model starts from a closed-form linear forecaster fitted on the training split, its cycle "
                              "(the mean at every phase, taken out of the standardised series) and linear map (src/layers/DLTNet_anchor.py); "
                              "none: the cycle learned from zero and taken out of the normalised window (CycleNet), the linear map at "
                              "PyTorch's initialisation")
     parser.add_argument("--dn_ncycle", default="none", choices=["none", "train", "fit"],
-                        help="with --dn_anchor probe, a second cycle in the normalised window (CycleNet's place; it scales with the "
+                        help="with --dn_anchor probe, a second cycle, of a day, in the normalised window (CycleNet's place; it scales with the "
                              "window's standard deviation): fit: fitted with the anchor's linear map in closed form and part of the "
                              "anchor; train: a correction that starts at zero; none: off")
     parser.add_argument("--dn_anchor_lr", type=float, default=0.0,

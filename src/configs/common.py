@@ -8,6 +8,12 @@ def add_common_args(parser):
     g.add_argument("--data_dir", type=str, default="./data", help="directory of the data files (scripts/download_data.sh)")
     g.add_argument("--seq_len", type=int, default=96, help="look-back window")
     g.add_argument("--pred_len", type=int, default=96, help="forecast horizon")
+    g.add_argument("--cycle_week", type=int, default=1,
+                   help="1: the cycle is one week of steps on every dataset, shrunk toward one day by the anchor; 0: one day of steps on "
+                        "every dataset (none on the daily Exchange)")
+    g.add_argument("--cycle_len", type=int, default=0,
+                   help="0: the cycle of --cycle_week; N > 0: N steps, only to rebuild runs made before (they ran with a day of steps, "
+                        "ECL and Traffic with 168, Exchange with none: 1)")
 
     g = parser.add_argument_group("base forecaster")
     g.add_argument("--d_model", type=int, default=256, help="width of the hidden layers of the base MLP and of the mixer tokens")

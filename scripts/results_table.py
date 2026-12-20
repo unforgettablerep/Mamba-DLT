@@ -11,9 +11,10 @@
     python scripts/results_table.py --file results/results_gpu_v4.tsv --des global --global_attn 1
 
 Reads the result rows; for a setting run more than once, the last row counts. Results of different devices are not
-mixed, nor those of different configurations (--dn_backbone, --dn_cycle, --dn_anchor, --dn_ncycle, --freq_loss,
---dn_shrink, --dn_global; rows without them come from the first version: ci, no cycle, no anchor, the MSE, rows without
---dn_anchor from the second, and rows without the last two ran without them): a file with more than one needs --device,
+mixed, nor those of different configurations (--dn_backbone, --dn_cycle and its length, --dn_anchor, --dn_ncycle,
+--freq_loss, --dn_shrink, --dn_global; rows without them come from the first version: ci, no cycle, no anchor, the MSE,
+rows without --dn_anchor from the second, rows without the last two ran without them, and rows without day_len had a
+cycle of a day, of 168 steps on ECL and Traffic, instead of the week): a file with more than one needs --device,
 --backbone, --cycle, --anchor, --ncycle, --freq_loss, --shrink or --global_attn. Writes README.md only with --readme.
 """
 import argparse
@@ -32,11 +33,18 @@ def configuration(row):
     """(backbone, cycle, anchor, ncycle, freq_loss, shrink, global) of a result row; rows of the first version have none of
     them: ("ci", "0", "none", "none", "0", "0", "0"), rows of the second version no anchor, earlier rows of the third no
     ncycle and no frequency loss, and rows from before --dn_shrink and --dn_global neither (off; --dn_shrink is also off
-    without the anchor)"""
+    without the anchor). cycle: "0" none, "week" a week shrunk toward a day and "day" a day (the rows that hold day_len),
+    "1" the cycle of the rows before them (a day, 168 steps on ECL and Traffic), and the number of steps of a run with
+    --cycle_len"""
     args = json.loads(row.get("args") or "{}")
     anchor = args.get("dn_anchor", "none")
     shrink = "{:g}".format(float(args.get("dn_shrink", 0) or 0)) if anchor == "probe" else "0"
-    return (args.get("dn_backbone", "ci"), str(args.get("dn_cycle", 0)), anchor, args.get("dn_ncycle", "none"),
+    cycle = str(args.get("dn_cycle", 0))
+    if cycle != "0" and "day_len" in args:
+        steps = int(args.get("cycle_len", 0) or 0)
+        day = int(args["day_len"])
+        cycle = "week" if steps == 7 * day else "day" if steps == day else "0" if steps <= 1 else str(steps)
+    return (args.get("dn_backbone", "ci"), cycle, anchor, args.get("dn_ncycle", "none"),
             "{:g}".format(float(args.get("freq_loss", 0))), shrink, str(int(args.get("dn_global", 0) or 0)))
 
 
@@ -70,7 +78,9 @@ def table(results, horizons):
 
 def describe(config):
     """the options of a configuration (--dn_ncycle, --freq_loss, --dn_shrink and --dn_global only when they are on)"""
-    text = "--dn_backbone {} --dn_cycle {} --dn_anchor {}".format(*config[:3])
+    cycle = {"week": "1 (a week)", "day": "1 --cycle_week 0 (a day)", "1": "1 (a day, 168 steps on ECL and Traffic)", "0": "0"}.get(
+        config[1], "1 --cycle_len " + config[1])
+    text = "--dn_backbone {} --dn_cycle {} --dn_anchor {}".format(config[0], cycle, config[2])
     text += " --dn_ncycle {}".format(config[3]) if config[3] != "none" else ""
     text += " --freq_loss {}".format(config[4]) if config[4] != "0" else ""
     text += " --dn_shrink {}".format(config[5]) if config[5] != "0" else ""
@@ -85,7 +95,8 @@ def main():
     parser.add_argument("--des", default="")
     parser.add_argument("--device", default="", help="only the runs on this device (cpu, cuda); needed when the file holds both")
     parser.add_argument("--backbone", default="", help="only the runs with this --dn_backbone (ci, mixer, mamba)")
-    parser.add_argument("--cycle", default="", help="only the runs with this --dn_cycle (0, 1)")
+    parser.add_argument("--cycle", default="", help="only the runs with this cycle (0: none; week: a week shrunk toward a day; day: a "
+                                                    "day, --cycle_week 0; 1: before them, a day, 168 steps on ECL and Traffic)")
     parser.add_argument("--anchor", default="", help="only the runs with this --dn_anchor (probe, none)")
     parser.add_argument("--ncycle", default="", help="only the runs with this --dn_ncycle (none, train, fit)")
     parser.add_argument("--freq_loss", default="", help="only the runs with this --freq_loss (0: the MSE, 0.8)")

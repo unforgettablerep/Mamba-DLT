@@ -1,34 +1,61 @@
 """Closed-form anchor of DLTNet (src/model/DLTNet.py, --dn_anchor probe): the cycle and the linear map the model starts
 from, fitted on the training split before training.
 
-On the standardised series of the training split, the cycle of every variable [C, W] is its mean at every phase (row mod
-W, W the period of the dataset; none for W = 1). With the cycle taken out of the series, a ridge regression shared by the
-variables maps the window [T] (and a constant) to the horizon [H], under the model's window normalisation (--use_norm 1:
-the window's mean and standard deviation, as RevIN, weighted so that the loss is the MSE on the standardised scale;
---use_norm 0: the standardised scale itself). The model starts as this linear forecaster: its linear map and cycle are
-these, and its MLP, neighbour mixer and transfer are corrections that start at zero.
+On the standardised series of the training split, the cycle of every variable [C, W] covers a week of W steps, the same
+rule on every dataset (src/data_provider/data_loader.py cycle_steps): its mean at every phase of the day (row mod D, D the
+steps of a day), plus the deviation of its mean at every phase of the week from that, shrunk by the share of the weekly
+deviation that repeats from the odd weeks to the even ones (shrunk_cycle: an empirical-Bayes weight per variable, near 1
+where the days of the week differ, as on roads and in offices, near 0 where they do not, as for the sun). With the cycle
+taken out of the series, a ridge regression shared by the variables maps the window [T] (and a constant) to the horizon
+[H], under the model's window normalisation (--use_norm 1: the window's mean and standard deviation, as RevIN, weighted
+so that the loss is the MSE on the standardised scale; --use_norm 0: the standardised scale itself). The model starts as
+this linear forecaster: its linear map and cycle are these, and its MLP, neighbour mixer and transfer are corrections
+that start at zero.
 
-With ncycle (--dn_ncycle fit), a second cycle [C, W] lies in the normalised window, as CycleNet's: taken out of the
-normalised window and added to the normalised forecast, it scales with the window's standard deviation (a daily cycle
-whose amplitude changes with the season), while the first stays fixed on the standardised scale (a cycle that holds
-when the window is flat, as at night). It is fitted with the linear map by alternating ridge regressions: the forecast
-is linear in the cycle when the map is fixed, and in the map when the cycle is fixed. It starts at zero, so that every
-round lowers the loss of the training windows below the anchor's without it.
+With ncycle (--dn_ncycle fit), a second cycle [C, D] of a day lies in the normalised window, as CycleNet's: taken out of
+the normalised window and added to the normalised forecast, it scales with the window's standard deviation (a daily
+cycle whose amplitude changes with the season), while the first stays fixed on the standardised scale (a cycle that
+holds when the window is flat, as at night). It is fitted with the linear map by alternating ridge regressions: the
+forecast is linear in the cycle when the map is fixed, and in the map when the cycle is fixed. It starts at zero, so
+that every round lowers the loss of the training windows below the anchor's without it.
 """
 import numpy as np
 
 MAX_ROWS = 2_000_000           # training windows x variables of the regression; more are subsampled by a stride
 
 
-def cycle_means(values, offset, W):
-    """the mean of every variable at every phase (offset + row) mod W: [C, W]; zeros where a phase has no row"""
+def cycle_means(values, offset, W, rows=None):
+    """the mean of every variable at every phase (offset + row) mod W: [C, W]; zeros where a phase has no row (rows: a
+    mask of the rows to average, all by default)"""
     phase = (offset + np.arange(len(values))) % W
+    if rows is not None:
+        phase = np.where(rows, phase, -1)
     out = np.zeros((values.shape[1], W))
     for p in range(W):
-        rows = values[phase == p]
-        if len(rows):
-            out[:, p] = rows.mean(0)
+        sel = values[phase == p]
+        if len(sel):
+            out[:, p] = sel.mean(0)
     return out
+
+
+def shrunk_cycle(values, offset, W, D):
+    """(cycle [C, W], share [C] or None): the cycle of a week of W steps shrunk toward that of a day of D steps, per variable
+    d + b (w - d), w and d the phase means of the week and of the day (d repeated over the days of the week). The share b
+    = clip(mean(e_odd e_even) / mean(e e), 0, 1) of the weekly deviation e = w - d is the part of it that repeats from
+    the odd weeks (e_odd: the deviation of those weeks alone) to the even ones (e_even): split-half reliability, the
+    empirical-Bayes weight of a deviation measured with noise. Plain phase means (share None) where W is not a multiple
+    of a day longer than it."""
+    if D < 1 or W <= D or W % D:
+        return cycle_means(values, offset, W), None
+    days = np.arange(W) % D
+    week = (offset + np.arange(len(values))) // W
+
+    def deviation(rows=None):
+        return cycle_means(values, offset, W, rows) - cycle_means(values, offset, D, rows)[:, days]
+
+    e, e_odd, e_even = deviation(), deviation(week % 2 == 1), deviation(week % 2 == 0)
+    share = np.clip((e_odd * e_even).mean(1) / np.maximum((e * e).mean(1), 1e-12), 0.0, 1.0)
+    return cycle_means(values, offset, D)[:, days] + share[:, None] * e, share
 
 
 def residual(values, offset, cycle):
@@ -132,19 +159,21 @@ def mse(series, T, H, norm, weights, stride=1, ncycle=None, offset=0):
     return s / n if n else float("nan")
 
 
-def probe(train, offset, T, H, W, norm=True, ncycle=False, rounds=2):
-    """the anchor {"cycle": [C, W] or None, "ncycle": [C, W] or None, "weight": [H, T], "bias": [H], "train_mse": float}
-    of the standardised training series [rows, C] (offset: the row of its first step in the whole series), with the
-    window normalisation or without; ncycle: with the cycle of the normalised window, fitted in rounds"""
+def probe(train, offset, T, H, W, norm=True, ncycle=0, rounds=2, day=0):
+    """the anchor {"cycle": [C, W] or None, "share": [C] or None, "ncycle": [C, ncycle] or None, "weight": [H, T], "bias":
+    [H], "train_mse": float} of the standardised training series [rows, C] (offset: the row of its first step in the
+    whole series), with the window normalisation or without: the cycle of W steps (none for W = 1) shrunk toward that of
+    a day of day steps (shrunk_cycle; day 0: plain phase means), and with ncycle > 1 the cycle of ncycle steps of the
+    normalised window, fitted in rounds"""
     train = np.asarray(train, dtype=np.float64)
-    cycle = cycle_means(train, offset, W) if W > 1 else None
+    cycle, share = shrunk_cycle(train, offset, W, day) if W > 1 else (None, None)
     r = residual(train, offset, cycle)
     stride = stride_for(len(r), r.shape[1], T, H)
     w = fit(r, T, H, norm, stride)
     q = None
-    if ncycle and W > 1:
+    if ncycle > 1:
         for _ in range(rounds):
-            q = fit_ncycle(r, offset, T, H, W, w, stride, norm)
+            q = fit_ncycle(r, offset, T, H, ncycle, w, stride, norm)
             w = fit(r, T, H, norm, stride, ncycle=q, offset=offset)
-    return {"cycle": cycle, "ncycle": q, "weight": w[:T].T.copy(), "bias": w[T].copy(),
+    return {"cycle": cycle, "share": share, "ncycle": q, "weight": w[:T].T.copy(), "bias": w[T].copy(),
             "train_mse": mse(r, T, H, norm, w, stride, ncycle=q, offset=offset)}

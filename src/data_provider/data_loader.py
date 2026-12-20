@@ -7,7 +7,9 @@ start seq_len rows early, the look-back of their first window, except on PEMS, w
 Every variable is standardised with the mean and standard deviation of the training split, and the metrics are
 reported on that scale. The files with time stamps (ETT, Weather, ECL, Traffic, Exchange) also give the time marks of
 the iTransformer and S-Mamba code (timeF features at their default frequency h: hour of day, day of week, day of month,
-day of year, each scaled to [-0.5, 0.5]); Solar and PEMS have none, as there.
+day of year, each scaled to [-0.5, 0.5]); Solar and PEMS have none, as there. The cycle of every dataset is one week
+of steps (cycle_steps), shrunk toward one day (day_steps) by the model's anchor, or with --cycle_week 0 one day: the
+same rule everywhere.
 """
 import os
 import warnings
@@ -40,10 +42,20 @@ DATASETS = {
 }
 
 
-# period of every dataset in steps (the cycle lengths of CycleNet and TQNet: a day, a week for hourly ECL and Traffic);
-# Exchange has none
-CYCLES = {"ETTh1": 24, "ETTh2": 24, "ETTm1": 96, "ETTm2": 96, "Weather": 144, "ECL": 168, "Traffic": 168, "Exchange": 1,
-          "Solar": 144, "PEMS03": 288, "PEMS04": 288, "PEMS07": 288, "PEMS08": 288}
+# minutes between two steps of every dataset (a property of its file)
+MINUTES = {"ETTh1": 60, "ETTh2": 60, "ETTm1": 15, "ETTm2": 15, "Weather": 10, "ECL": 60, "Traffic": 60, "Exchange": 1440,
+           "Solar": 10, "PEMS03": 5, "PEMS04": 5, "PEMS07": 5, "PEMS08": 5}
+
+
+def day_steps(dataset):
+    """the steps of one day of a dataset (1 on daily data)"""
+    return max(1, 1440 // MINUTES[dataset])
+
+
+def cycle_steps(dataset, week=True):
+    """the cycle of a dataset, the same rule on every dataset: one week, in steps, which the anchor shrinks toward one day
+    (src/layers/DLTNet_anchor.py shrunk_cycle); week False: one day"""
+    return 7 * day_steps(dataset) if week else day_steps(dataset)
 
 
 def data_file(name, data_dir):
@@ -130,7 +142,8 @@ class Windows(Dataset):
 
 
 def load_splits(args):
-    """{split: Windows} of args.dataset; sets args.enc_in, the number of variables"""
+    """{split: Windows} of args.dataset; sets args.enc_in, the number of variables, args.cycle_len, the steps of the cycle,
+    and args.day_len, those of a day"""
     path = data_file(args.dataset, args.data_dir)
     _, rule, shape, _ = DATASETS[args.dataset]
     values = read_values(path)
@@ -141,7 +154,9 @@ def load_splits(args):
     values = fill_missing(values, spans[0][1])
     scaled = StandardScaler().fit(values[:spans[0][1]]).transform(values)
     args.enc_in = values.shape[1]
-    args.cycle_len = CYCLES[args.dataset]
+    week = bool(getattr(args, "cycle_week", 1))
+    args.cycle_len = getattr(args, "cycle_len", 0) or cycle_steps(args.dataset, week)   # --cycle_len rebuilds a run made before
+    args.day_len = day_steps(args.dataset)
     splits = {name: Windows(scaled[a:b], args.seq_len, args.pred_len, marks[a:b], a) for name, (a, b) in zip(SPLITS, spans)}
     print("{}: {} variables, {} time marks; windows: {}".format(args.dataset, args.enc_in, marks.shape[1],
                                                                 ", ".join("{} {}".format(s, len(d)) for s, d in splits.items())))

@@ -1,3 +1,4 @@
+import numpy as np
 import torch
 import torch.nn as nn
 
@@ -16,21 +17,22 @@ class Model(nn.Module):
     """DLTNet: a stand-alone forecaster that uses the neighbours of every variable and their lags, without S-Mamba.
 
     0. anchor (--dn_anchor probe; prepare() fits it on the training split, src/layers/DLTNet_anchor.py): the cycle of
-       every variable (its mean at every phase of the dataset's period), taken out of the standardised window before the
-       normalisation and added back to the forecast after it, and a linear map of the window shared by the variables
-       (a ridge regression in closed form); fixed in training with --dn_anchor_lr 0. The MLP's last layer, the mixer's
-       head and the transfer's coefficients then start at zero: the untrained model is the anchor's forecaster.
-       --dn_ncycle: a second cycle, in the normalised window (CycleNet's place: taken out of the normalised window and
-       added to the normalised forecast, so that it scales with the window's standard deviation), fitted with the linear
-       map in closed form and fixed with it (fit) or a correction that starts at zero (train);
+       every variable over a week (its mean at every phase of the day, plus the deviation of the days of the week from it
+       as far as it repeats from week to week), taken out of the standardised window before the normalisation and added
+       back to the forecast after it, and a linear map of the window shared by the variables (a ridge regression in
+       closed form); fixed in training with --dn_anchor_lr 0. The MLP's last layer, the mixer's head and the transfer's
+       coefficients then start at zero: the untrained model is the anchor's forecaster.
+       --dn_ncycle: a second cycle, of a day, in the normalised window (CycleNet's place: taken out of the normalised
+       window and added to the normalised forecast, so that it scales with the window's standard deviation), fitted with
+       the linear map in closed form and fixed with it (fit) or a correction that starts at zero (train);
        --dn_anchor none: the cycle is learned from zero and taken out of the normalised window (CycleNet), and the linear
        map is trained from PyTorch's initialisation (the second version);
     1. base: per-window normalisation (RevIN without affine; --use_norm), then the linear map of the window plus an MLP
        shared by the variables (channel-independent; --dn_backbone ci), plus, as a correction that starts at zero,
        --dn_backbone mixer: the neighbour mixer (src/layers/DLTNet_mixer.py; channel-dependent): variable tokens that
        attend to their neighbours (with their peak-lag buckets) and a core token of all variables (--dn_global: then
-       also to all variables, where the k neighbours are not all of them); with --dn_cycle, every token also holds the
-       segment of the variable's cycle at the phase of the window (the periodic query of TQNet);
+       also to all variables); with --dn_cycle, every token also holds the segment of the variable's cycle at the phase
+       of the window (the periodic query of TQNet);
        optional: the window mean, log standard deviation and level (where 0, the cycle, lies in the normalised window) in
        every token (--dn_stats), the time-mark tokens (--dn_marks);
        --dn_backbone mamba: the neighbour mixer, its tokens also given the temporal features of every variable: patch
@@ -68,7 +70,8 @@ class Model(nn.Module):
         if self.backbone not in BACKBONES:
             raise ValueError("--dn_backbone must be one of {}, got {}".format(BACKBONES, self.backbone))
         self.use_marks = bool(getattr(configs, "dn_marks", 0))
-        W = int(getattr(configs, "cycle_len", 1) or 1)
+        W = int(getattr(configs, "cycle_len", 1) or 1)                  # a week of steps (src/data_provider/data_loader.py)
+        self.day = int(getattr(configs, "day_len", 0) or 0)                # a day of steps: the anchor shrinks the week toward it
         self.cycles = Cycles(configs.enc_in, W) if bool(getattr(configs, "dn_cycle", 1)) and W > 1 else None
         # where the cycle is taken out: of the standardised series before the normalisation (the anchor's cycle) or of the
         # normalised window (learned from zero, CycleNet: --dn_anchor none)
@@ -79,7 +82,8 @@ class Model(nn.Module):
             raise ValueError("--dn_ncycle must be one of {}, got {}".format(NCYCLES, self.ncycle))
         if self.ncycle != "none" and self.anchor != "probe":
             raise ValueError("--dn_ncycle needs --dn_anchor probe (with --dn_anchor none the cycle already lies in the normalised window)")
-        self.ncycles = Cycles(configs.enc_in, W) if self.ncycle != "none" and self.cycles is not None else None
+        nW = self.day if 1 < self.day < W and W % self.day == 0 else W   # the cycle of the normalised window: a day
+        self.ncycles = Cycles(configs.enc_in, nW) if self.ncycle != "none" and self.cycles is not None else None
         self.transfer_kind = getattr(configs, "dn_transfer", "basis")
         if self.transfer_kind not in TRANSFERS:
             raise ValueError("--dn_transfer must be one of {}, got {}".format(TRANSFERS, self.transfer_kind))
@@ -98,8 +102,7 @@ class Model(nn.Module):
         if self.neighbours not in NEIGHBOUR_MODES:
             raise ValueError("--dlt_neighbours must be one of {}, got {}".format(NEIGHBOUR_MODES, self.neighbours))
         self.k = k = C - 1 if self.neighbours == "all" else max(0, min(getattr(configs, "dlt_k", 8), C - 1))
-        # --dn_global: the attention over all variables, where the k neighbours are not already all the other variables
-        self.global_attn = bool(getattr(configs, "dn_global", 0)) and k < C - 1
+        self.global_attn = bool(getattr(configs, "dn_global", 0))              # --dn_global: the attention over all variables
         self.ccf_len = getattr(configs, "dlt_ccf_len", 8000)
         self.neighbour_seed = getattr(configs, "seed", 2021)
         if self.transfer_kind != "none" and k == 0:
@@ -202,16 +205,20 @@ class Model(nn.Module):
         values = getattr(train_data, "values", getattr(train_data, "data_x", train_data))
         if self.anchor == "probe":
             W = self.cycles.W if self.cycles is not None else 1
+            fit_ncycle = self.ncycle == "fit" and self.ncycles is not None
             a = probe(values, getattr(train_data, "offset", 0), self.seq_len, self.pred_len, W, self.use_norm,
-                      ncycle=self.ncycle == "fit" and self.ncycles is not None)
+                      ncycle=self.ncycles.W if fit_ncycle else 0, day=self.day)
             if self.cycles is not None:
                 self.cycles.q.copy_(torch.as_tensor(a["cycle"]))
             if a["ncycle"] is not None:
                 self.ncycles.q.copy_(torch.as_tensor(a["ncycle"]))
             self.linear.weight.copy_(torch.as_tensor(a["weight"]))
             self.linear.bias.copy_(torch.as_tensor(a["bias"]))
+            cycle = "of {} steps".format(W) if W > 1 else "none"
+            if a["share"] is not None:
+                cycle += " (the days of the week: a share of {:.2f} kept, median over the variables)".format(float(np.median(a["share"])))
             print("[DLTNet] anchor: cycle {}{}, linear map (training MSE {:.4f})".format(
-                "of {} steps".format(W) if W > 1 else "none", " and one in the normalised window" if a["ncycle"] is not None else "", a["train_mse"]))
+                cycle, " and one of {} steps in the normalised window".format(self.ncycles.W) if a["ncycle"] is not None else "", a["train_mse"]))
         if hasattr(self, "n_train"):
             self.n_train.fill_(float(values.shape[0]))
         if hasattr(self, "prepared"):

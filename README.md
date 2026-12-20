@@ -36,10 +36,12 @@ With the defaults:
    [Normalisation](#normalisation) gives the reasons.
 2. **Anchor.** Before training, `prepare` fits a linear forecaster on the training split in closed form
    (`src/layers/DLTNet_anchor.py`):
-   - **Cycle.** The cycle of a variable is the mean of its standardised training values at every phase of the
-     dataset's period (`W` steps, table of the datasets). It is taken out of the window before the normalisation and
-     added back to the forecast at the end: residual cycle forecasting, as in CycleNet, with the cycle computed instead
-     of learned.
+   - **Cycle.** The cycle of a variable covers a week (`W` steps, table of the datasets). It is the mean of its
+     standardised training values at every phase of the day, plus the deviation of each day of the week from that
+     mean, shrunk by the share of the deviation that repeats from the odd weeks of the training split to the even ones
+     ([One cycle for every dataset](#one-cycle-for-every-dataset)). It is taken out of the window before the
+     normalisation and added back to the forecast at the end: residual cycle forecasting, as in CycleNet, with the
+     cycle computed instead of learned.
    - **Linear map.** A ridge regression from the normalised window to the normalised horizon, both without the cycle,
      shared by the variables and fitted on every training window. Each window is weighted by its variance, so that the
      fit minimises the MSE on the standardised scale; the ridge is 1e-4 times the mean diagonal of the Gram matrix.
@@ -111,12 +113,21 @@ dataset:
 | epochs, patience | 20, 3 | validation `--val_steps` | every 50 steps and every epoch |
 | normalisation `--use_norm` | 1 (RevIN) | anchor `--dn_anchor`, `--dn_anchor_lr` | `probe`, 0 (fixed) |
 | base `--dn_backbone` | `mixer` | mixer `--dn_blocks`, `--dn_heads`, token width | 2, 4, `--d_model` |
-| cycle `--dn_cycle` | 1 (length: the dataset's period) | window statistics, time marks in the mixer | off |
+| cycle `--dn_cycle` | 1 (a week, shrunk toward a day) | window statistics, time marks in the mixer | off |
 | seed | 2021 | forecast loss `--freq_loss` | 0.8 (FreDF) |
 | shrinkage by lead time `--dn_shrink` | 15 (validation and test) | all-variable attention in the mixer `--dn_global` | 0 (off) |
 
-The cycle length is a property of the data, not a setting tuned per dataset: one day in steps, or one week for the
-hourly ECL and Traffic, as in CycleNet and TQNet. Exchange (daily rates) has no cycle.
+**One configuration.** Every option has the same value on every dataset; no dataset gets a setting of its own. What
+still differs between datasets follows from the data or from the benchmark, by one rule for all:
+
+- **The cycle** is one week on every dataset, shrunk toward one day by one rule: 168 steps of hourly data, 672 of
+  15-minute, 1,008 of 10-minute, 2,016 of 5-minute and 7 of daily data. How much of the week a variable keeps is
+  estimated from its training split, as its cycle is. Until now the model took a day, and a week on ECL and Traffic
+  only (as CycleNet and TQNet do): [One cycle for every dataset](#one-cycle-for-every-dataset).
+- **The neighbours** are the `k = 8` sources with the largest `|CCF|` on the training split, at most all the other
+  variables (`k = C - 1` on ETT and Exchange). The weights of `--dn_shrink` follow the rows of the training split.
+- **The benchmark** fixes the splits and the horizons (12 to 96 steps on PEMS, 96 to 720 elsewhere), as in the
+  iTransformer and S-Mamba loaders, so that the results compare with the published ones.
 
 The warm-up and the checks inside an epoch keep the corrections from overshooting on the small datasets. There the
 anchor is already a strong forecaster, and one epoch at the full rate took the corrections past their best: on ETTh2 at
@@ -153,7 +164,7 @@ Variants go into the same file under their own label (`--des`), and the table ta
 
 ```bash
 R="--device cuda --result_file results/results_gpu_v4.tsv"
-ARGS="$R --des v2 --dn_anchor none --warmup 0 --val_steps 0" bash scripts/train_all.sh    # the second version
+ARGS="$R --des v2 --dn_anchor none --warmup 0 --val_steps 0" bash scripts/train_all.sh    # the second version (weekly cycle)
 ARGS="$R --des nonorm --use_norm 0" bash scripts/train.sh PEMS04     # the baselines' choice on PEMS03/04/07, not the method
 ARGS="$R --des mamba --dn_backbone mamba" bash scripts/train_all.sh  # the Mamba-2 temporal path
 python scripts/results_table.py --file results/results_gpu_v4.tsv --des v2
@@ -204,17 +215,17 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
 
 | Dataset | Variables | Steps | Interval | Split (train : val : test) | Horizons | Cycle `W` |
 | --- | --- | --- | --- | --- | --- | --- |
-| ETTh1, ETTh2 | 7 | 17,420 | 1 hour | 12 : 4 : 4 months | 96, 192, 336, 720 | 24 (a day) |
-| ETTm1, ETTm2 | 7 | 69,680 | 15 minutes | 12 : 4 : 4 months | 96, 192, 336, 720 | 96 (a day) |
-| Weather | 21 | 52,696 | 10 minutes | 7 : 1 : 2 | 96, 192, 336, 720 | 144 (a day) |
-| ECL | 321 | 26,304 | 1 hour | 7 : 1 : 2 | 96, 192, 336, 720 | 168 (a week) |
-| Traffic | 862 | 17,544 | 1 hour | 7 : 1 : 2 | 96, 192, 336, 720 | 168 (a week) |
-| Exchange | 8 | 7,588 | 1 day | 7 : 1 : 2 | 96, 192, 336, 720 | none |
-| Solar | 137 | 52,560 | 10 minutes | 7 : 1 : 2 | 96, 192, 336, 720 | 144 (a day) |
-| PEMS03 | 358 | 26,208 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 | 288 (a day) |
-| PEMS04 | 307 | 16,992 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 | 288 (a day) |
-| PEMS07 | 883 | 28,224 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 | 288 (a day) |
-| PEMS08 | 170 | 17,856 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 | 288 (a day) |
+| ETTh1, ETTh2 | 7 | 17,420 | 1 hour | 12 : 4 : 4 months | 96, 192, 336, 720 | 168 (a week; a day: 24) |
+| ETTm1, ETTm2 | 7 | 69,680 | 15 minutes | 12 : 4 : 4 months | 96, 192, 336, 720 | 672 (a week; a day: 96) |
+| Weather | 21 | 52,696 | 10 minutes | 7 : 1 : 2 | 96, 192, 336, 720 | 1,008 (a week; a day: 144) |
+| ECL | 321 | 26,304 | 1 hour | 7 : 1 : 2 | 96, 192, 336, 720 | 168 (a week; a day: 24) |
+| Traffic | 862 | 17,544 | 1 hour | 7 : 1 : 2 | 96, 192, 336, 720 | 168 (a week; a day: 24) |
+| Exchange | 8 | 7,588 | 1 day | 7 : 1 : 2 | 96, 192, 336, 720 | 7 (a week; a day: 1) |
+| Solar | 137 | 52,560 | 10 minutes | 7 : 1 : 2 | 96, 192, 336, 720 | 1,008 (a week; a day: 144) |
+| PEMS03 | 358 | 26,208 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 | 2,016 (a week; a day: 288) |
+| PEMS04 | 307 | 16,992 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 | 2,016 (a week; a day: 288) |
+| PEMS07 | 883 | 28,224 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 | 2,016 (a week; a day: 288) |
+| PEMS08 | 170 | 17,856 | 5 minutes | 6 : 2 : 2 | 12, 24, 48, 96 | 2,016 (a week; a day: 288) |
 
 - **Splits and windows.** The protocol is that of the iTransformer and S-Mamba loaders. The validation and test windows
   take their look-back from the split before; on PEMS they lie inside each split. Every window is used: training
@@ -261,13 +272,15 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
 | `--dn_cores` | 1 | core tokens of the mixer (attention-weighted means of all variables) |
 | `--dn_mixer_lags` | 1 | 0 (a control): the mixer ignores the peak lags of the neighbours |
 | `--dn_backbone` | `mixer` | `mixer` (channel-independent base plus the neighbour mixer), `mamba` (the mixer with the Mamba-2 temporal path), `ci` (channel-independent base alone) |
-| `--dn_cycle` | 1 | the learnable cycle of every variable (0: off) |
+| `--dn_cycle` | 1 | the cycle of every variable, over a week (0: off) |
 | `--dn_blocks`, `--dn_heads`, `--dn_ff` | 2, 4, 0 | mixer blocks, attention heads, feed-forward width (0: `--d_model`) |
 | `--dn_stats` | 0 | window mean, log standard deviation and level (where the cycle lies in the normalised window) in the mixer tokens |
 | `--dn_marks` | 0 | time-mark tokens in the mixer (datasets with time stamps) |
 | `--dn_patch`, `--dn_tdim`, `--dn_tblocks`, `--dn_state` | 8, 64, 1, 16 | temporal path of `mamba`: patch length, token width, bidirectional Mamba-2 blocks, state size |
 | `--dn_shrink` | 15 | `kappa`: in validation and test the corrections get the weight `n / (n + kappa)` at lead `h`, `n` = training rows / `h`; 0: off (also off with `--dn_anchor none`) |
-| `--dn_global` | 0 | 1: in every mixer block every variable also attends to all variables, after its neighbours (full attention, as in iTransformer), where the neighbours are not already all the others |
+| `--dn_global` | 0 | 1: in every mixer block every variable also attends to all variables, after its neighbours (full attention, as in iTransformer) |
+| `--cycle_week` | 1 | 1: the cycle is a week of steps on every dataset, shrunk toward a day; 0: a day on every dataset (none on Exchange) |
+| `--cycle_len` | 0 | 0: the cycle of `--cycle_week`; N > 0 only to rebuild runs made before (a day; 168 on ECL and Traffic, 1 on Exchange) |
 
 ## Results
 
@@ -633,8 +646,8 @@ S-Mamba, SOFTS, TimeFilter). `--dn_global 1` adds to every block, after the atte
 attention of every variable over all variables, as in iTransformer (pre-norm and residual, with the block's heads). Its
 output layer starts at zero and its weights are drawn without changing the others', so the model starts as the one
 without it, and its neighbours and lags stay as they are. It costs `C^2` pairs per block (memory-efficient attention on
-the GPU). It is left out where the `k` neighbours are already all the other variables (`k = C - 1`: ETT and Exchange),
-so there the model is the one without it.
+the GPU). Like every option it applies on every dataset, also where the `k` neighbours are already all the other
+variables (ETT and Exchange).
 
 <!-- global -->
 Tests on one CPU thread, seed 2021, against the frequency-loss runs of the tests above (without `--dn_shrink`, so that
@@ -646,39 +659,150 @@ first runs started the attention's output layer at random, as iTransformer does;
 | PEMS08 96 † | 170 | 0.2365 | 0.2472 (+4.51%) | 0.2444 (+3.31%) | 0.2003 | 0.2087 (+4.19%) | 0.2028 (+1.24%) |
 | Weather 96 | 21 | 0.3887 | 0.3885 (-0.04%) | 0.3889 (+0.06%) | 0.1605 | 0.1638 (+2.02%) | 0.1657 (+3.24%) |
 | Weather 720 | 21 | 0.6769 | | 0.6836 (+0.99%) | 0.3673 | | 0.3726 (+1.43%) |
-| ETTm1 96 | 7 | 0.3545 | 0.3598 (+1.51%) | left out | 0.3056 | 0.3144 (+2.87%) | left out |
+| ETTm1 96 | 7 | 0.3545 | 0.3598 (+1.51%) | 0.3597 (+1.48%) | 0.3056 | 0.3144 (+2.87%) | 0.3102 (+1.50%) |
 
 † Six epochs, checks after every epoch only.
 
-- **Validation.** The attention over all variables raised the validation MSE on PEMS08 and on Weather at 720 steps and
-  left it level on Weather at 96 (mean +1.45% with the zero start). On ETTm1, where the 6 neighbours are already all
-  the other variables, it raised it by 1.5%, so it is now left out wherever `k = C - 1`.
+- **Validation.** The attention over all variables raised the validation MSE on PEMS08, on Weather at 720 steps and on
+  ETTm1, with either start, and left it level on Weather at 96. On ETTm1 the 6 neighbours are already all the other
+  variables, so the attention repeats what the neighbour attention sees, without the lags, and adds 1.5%.
 - **PEMS08.** With the zero start it learns faster at first (validation MSE 0.255 against 0.277 after two epochs) and
   then more slowly: after six epochs neither its validation nor its training loss is lower (training loss 0.0999
   against 0.0980). The neighbours and the core token already carry what the other sensors add there, and the attention
   over all 170 costs 40% to 70% more time per epoch on one CPU thread.
 - So `--dn_global` stays off. Traffic, ECL, Solar and PEMS07, where full attention could matter most, are too large for
-  CPU runs; the GPU commands below include an optional test on the eight datasets it changes.
+  CPU runs; [The next GPU runs](#the-next-gpu-runs) include an optional test on every dataset.
 <!-- /global -->
 
-### On the GPU
+## One cycle for every dataset
 
-Two steps decide both options by the validation rule. The first needs no training: it applies the weights of several
-`kappa` to the checkpoints of the defaults until now (the `fredf` rows of `results_gpu_v3b.tsv`, their checkpoints in
-`checkpoints/`), all 52 settings. The second trains the new defaults on every dataset and, optionally and in the same
-batch, the all-variable attention on the eight datasets where it applies (on the other five the model is the same):
+Until now the length of the cycle came from a table: a day of steps, and a week on ECL and Traffic, as CycleNet and
+TQNet set it. A length chosen per dataset is a setting per dataset, so one rule replaces the table: every cycle covers
+a week, shrunk toward the day by an estimate from the training split (`shrunk_cycle` in
+`src/layers/DLTNet_anchor.py`):
+
+- `d` is the mean of a variable at every phase of the day and `w` its mean at every phase of the week, on the
+  standardised training split. `e = w - d` (with `d` repeated over the seven days) is how each day of the week differs
+  from the average day.
+- `b = clip(mean(e_odd e_even) / mean(e e), 0, 1)`, where `e_odd` and `e_even` are the same deviation measured on the
+  odd and on the even weeks of the training split alone: the share of `e` that repeats from one half of the weeks to
+  the other. It is the split-half reliability of `e`, the weight an empirical-Bayes estimate gives a mean measured with
+  noise.
+- The cycle of the variable is `d + b e`.
+
+Where the days of the week differ, as on roads and in offices, `b` is near 1 and the cycle is the week (median over the
+variables: 0.87 to 0.95 on PEMS, 0.95 on ECL, 0.99 on Traffic). Where they do not, as for the sun and the weather, it
+is 0 for most variables, whose cycle is then the day (12 of 21 on Weather, 101 of 137 on Solar). On ETT it is about one
+half. On the daily Exchange a day is one step, so `d` is the mean of the series, and `b` is 0 for 6 of the 8 rates.
+
+The anchor alone (no training), by its validation MSE under each cycle (`python scripts/cycle_check.py --dataset all`).
+The cycle used before is in bold; the change is that of the shrunk week against it:
+
+| Setting | Day | Week | Shrunk week | Change | Share kept |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ETTh1 96 | **0.6894** | 0.6889 | 0.6867 | -0.38% | 0.46 |
+| ETTh1 720 | **1.5360** | 1.5359 | 1.5345 | -0.09% | 0.46 |
+| ETTh2 96 | **0.2062** | 0.2124 | 0.2085 | +1.13% | 0.53 |
+| ETTh2 720 | **0.5943** | 0.6000 | 0.5967 | +0.40% | 0.53 |
+| ETTm1 96 | **0.3928** | 0.3940 | 0.3919 | -0.23% | 0.51 |
+| ETTm1 720 | **0.9708** | 0.9728 | 0.9700 | -0.09% | 0.51 |
+| ETTm2 96 | **0.1191** | 0.1242 | 0.1209 | +1.56% | 0.56 |
+| ETTm2 720 | **0.2814** | 0.2900 | 0.2853 | +1.36% | 0.56 |
+| Weather 96 | **0.4362** | 0.4515 | 0.4374 | +0.28% | 0.00 |
+| Weather 720 | **0.7229** | 0.7657 | 0.7300 | +0.97% | 0.00 |
+| Exchange 96 | **0.1290** | 0.1291 | 0.1290 | +0.00% | 0.00 |
+| Exchange 720 | **1.0874** | 1.0874 | 1.0874 | -0.00% | 0.00 |
+| Solar 96 | **0.1649** | 0.1682 | 0.1650 | +0.05% | 0.00 |
+| Solar 720 | **0.1924** | 0.1939 | 0.1923 | -0.01% | 0.00 |
+| PEMS03 12 | **0.0721** | 0.0554 | 0.0545 | -24.52% | 0.95 |
+| PEMS03 96 | **0.1972** | 0.0832 | 0.0822 | -58.33% | 0.95 |
+| PEMS04 12 | **0.0819** | 0.0733 | 0.0708 | -13.57% | 0.87 |
+| PEMS04 96 | **0.1955** | 0.1050 | 0.1037 | -46.93% | 0.87 |
+| PEMS07 12 | **0.0695** | 0.0609 | 0.0597 | -14.20% | 0.95 |
+| PEMS07 96 | **0.2277** | 0.1315 | 0.1296 | -43.07% | 0.95 |
+| PEMS08 12 | **0.0913** | 0.0882 | 0.0855 | -6.38% | 0.90 |
+| PEMS08 96 | **0.3424** | 0.2465 | 0.2473 | -27.78% | 0.90 |
+| ECL 96 | 0.1698 | **0.1158** | 0.1157 | -0.08% | 0.95 |
+| ECL 720 | 0.2122 | **0.1747** | 0.1746 | -0.07% | 0.95 |
+| Traffic 96 | 0.5128 | **0.3895** | 0.3896 | +0.03% | 0.99 |
+| Traffic 720 | 0.5071 | **0.4239** | 0.4239 | +0.02% | 0.99 |
+
+- **The rule against the table before.** Over the 26 settings the anchor's validation MSE falls by 8.8% on average. It
+  rises on 10 settings, on 4 of them by less than 0.06%, and by at most 1.6% (ETTm2 at 96 steps). PEMS gains most
+  (-6% to -58%): the anchor's linear map sees only the window, at most 96 steps (8 hours) there, and no time stamps,
+  so only the cycle can tell it the day of the week. ETTh2, ETTm2 and Weather lose 0.3% to 1.6%: the days of the week
+  differ in their training year (a share of about one half on ETT), but less so in the validation months.
+- **A day everywhere** (`--cycle_week 0`) keeps the table's numbers on 22 settings and raises the anchor's validation
+  MSE on ECL and Traffic by 20% to 47%. On the test split, ECL at 96 steps: 0.194 against 0.143 with the week, Traffic
+  at 96: 0.635 against 0.473, ECL at 720: 0.247 against 0.209, Traffic at 720: 0.617 against 0.513.
+- **A week everywhere, not shrunk,** is noisy where the training split holds few weeks of a weak weekly pattern: +3.5%
+  on Weather at 96 steps and +5.9% at 720, +1.0% to +4.3% on ETTh2 and ETTm2 against the day. On average against the
+  day the plain week lowers the validation MSE by 11.2%, the shrunk week by 12.3%.
+- Two other estimates of `b`, from the first half of the training weeks against the second and from the series less
+  its mean over a moving week, changed the mean by less than 0.3 points (-12.31% and -12.09% against the day) and kept
+  the losses on ETTh2, ETTm2 and Weather. The odd and the even weeks, the simplest, stay.
+
+<!-- weekly -->
+Trained runs on one CPU thread, seed 2021, with the defaults (`--dn_shrink 15`), against the same runs with the cycle
+of before: the frequency-loss runs above, with `--dn_shrink 15` where they exist, otherwise without it and with the
+weights applied afterwards by `scripts/shrink_check.py`. The validation MSE is that of the best checkpoint; the test MSE
+is for reference. The share is the median over the variables:
+
+| Setting | Share kept | Validation: before | Weekly | Change | Test: before | Weekly | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ETTh1 96 | 0.46 | 0.6712 | 0.6683 | -0.43% | 0.3724 | 0.3746 | +0.60% |
+| ETTh1 720 | 0.46 | 1.5269 | 1.5302 | +0.22% | 0.4783 | 0.4856 | +1.52% |
+| ETTh2 96 | 0.53 | 0.2012 | 0.2037 | +1.26% | 0.2901 | 0.2956 | +1.91% |
+| ETTh2 720 | 0.53 | 0.6037 | 0.6063 | +0.44% | 0.4135 | 0.4177 | +1.02% |
+| ETTm1 96 | 0.51 | 0.3539 | 0.3559 | +0.56% | 0.3043 | 0.3004 | -1.28% |
+| ETTm2 96 | 0.56 | 0.1151 | 0.1171 | +1.74% | 0.1694 | 0.1719 | +1.44% |
+| ETTm2 720 | 0.56 | 0.2771 | 0.2813 | +1.51% | 0.3875 | 0.3958 | +2.14% |
+| Exchange 96 | 0.00 | 0.1217 | 0.1216 | -0.01% | 0.0802 | 0.0828 | +3.19% |
+| Exchange 720 | 0.00 | 1.1109 | 1.1418 | +2.78% | 0.8968 | 0.8407 | -6.25% |
+| PEMS08 96 | 0.90 | 0.2364 | 0.2361 | -0.12% | 0.2005 | 0.1989 | -0.78% |
+
+- **ETT.** The weekly part raises the validation MSE on six of the seven settings, by 0.2% to 1.7%, as the anchor alone
+  predicted (ETTh1 at 96 steps: -0.4%).
+- **PEMS08.** The week lowers the anchor's validation MSE by 28%, the trained model's by 0.1% (test: -0.8%). The trained
+  corrections make up for the day's cycle: with it the model ends at 0.2365 after six epochs, with the week at 0.2361
+  after one, and then the validation MSE rises while the training loss keeps falling (0.078 against 0.127 after two
+  epochs). These runs check the validation MSE after every epoch only; the GPU runs check it every 50 steps.
+- **Exchange.** The cycle is nearly zero (`b = 0` for 6 of the 8 rates), but the model now has one, and the layer that
+  reads it changes the random start of the layers built after it: Exchange at 720 steps (41 validation windows) moves
+  by +2.8% on the validation split and -6.3% on the test split from that alone.
+- Over the 10 settings the validation MSE rises by 0.80% on average (lower on 3 of them); the test MSE rises by 0.35%.
+  On these datasets the table had a day, and after training the week adds little there. The rule is the one way found to
+  keep the week of ECL and Traffic, where a day costs the anchor 20% to 47%, without a setting per dataset; the CPU
+  cannot train those, nor PEMS03, PEMS04 and PEMS07, in full. The GPU decides between the week and the day
+  (`--cycle_week 0`), each the same on every dataset ([The next GPU runs](#the-next-gpu-runs)).
+<!-- /weekly -->
+
+## The next GPU runs
+
+Three changes since the GPU runs of `results_gpu_v3b.tsv` need the GPU: the weights of `--dn_shrink` and the weekly
+cycle, both defaults now, and the attention over all variables (`--dn_global`, off). Two steps decide them by the
+validation rule. The first needs no training: it applies the weights of several `kappa` to the checkpoints of the
+defaults before them (the `fredf` rows of `results_gpu_v3b.tsv`, their checkpoints in `checkpoints/`), all 52 settings,
+each rebuilt as it ran, with its own cycle. The second trains the new defaults on every dataset and, optionally and in
+the same batch, the all-variable attention:
 
 ```bash
 python scripts/shrink_check.py --file results/results_gpu_v3b.tsv --des fredf --kappa 5 10 15 20 30 --device cuda
 R="--device cuda --result_file results/results_gpu_v4.tsv"
-ARGS="$R --des v4" bash scripts/train_all.sh                    # the defaults (--dn_shrink 15)
-ARGS="$R --des global --dn_global 1" bash scripts/train_all.sh Weather ECL Traffic Solar PEMS03 PEMS04 PEMS07 PEMS08   # optional
+ARGS="$R --des v4" bash scripts/train_all.sh                    # the defaults (--dn_shrink 15, the weekly cycle)
+ARGS="$R --des day --cycle_week 0" bash scripts/train_all.sh    # optional: a day on every dataset instead
+ARGS="$R --des global --dn_global 1" bash scripts/train_all.sh  # optional: with the all-variable attention
+python scripts/compare_runs.py --file results/results_gpu_v4.tsv --new v4 --base_file results/results_gpu_v3b.tsv --base fredf
+python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new day
 python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new global
 python scripts/compare_latest.py --file results/results_gpu_v4.tsv --des v4
 ```
 
-The `kappa` with the largest mean validation change over the 52 settings in the first step becomes the default, and
-`--dn_global 1` becomes one if it lowers the mean validation MSE of the 32 settings it changes in the second.
+The `kappa` with the largest mean validation change over the 52 settings in the first step becomes the default.
+`--cycle_week 0` and `--dn_global 1` each become one if they lower the mean validation MSE of the 52 settings in the
+second. The first `compare_runs.py` shows what the weights and the weekly cycle change together against the defaults
+before them, setting by setting; its two anchor columns show the cycle's share. The batches can run on several cards
+at once (`CUDA_VISIBLE_DEVICES`), and a batch can be left out: each is compared with `v4` alone.
 
 ## Why the model changed
 
@@ -874,7 +998,7 @@ configs = SimpleNamespace(
     d_model=256, e_layers=1, dropout=0.1,       # width, hidden layers and dropout of the base MLP (and the mixer)
     use_norm=1, dn_anchor="probe",              # RevIN; start from the closed-form anchor
     dn_backbone="mixer", dn_blocks=2, dn_heads=4, dn_ff=0,
-    dn_cycle=1, cycle_len=24,                   # the cycle and its length in steps (a day of hourly data)
+    dn_cycle=1, cycle_len=168, day_len=24,      # the cycle: a week of hourly data, shrunk toward a day by the anchor
     dn_transfer="basis", dn_parts="both", dn_dynamic=1, dn_aux=0.5, dn_train="joint", freq_loss=0.8,   # FreDF's loss
     dn_shrink=15,                               # the corrections by lead time, in eval mode (model.eval())
     dlt_k=8, dlt_L=48, dlt_dyn_dim=16, dlt_ccf_len=8000, dlt_neighbours="ccf", seed=2021)
@@ -912,6 +1036,7 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `scripts/band_change.py` | the change of the MSE that a run's corrections make, over the frequency bins of the horizon |
 | `scripts/compare_latest.py` | the test results against those reported for the latest models (look-back 96) |
 | `scripts/shrink_check.py` | the weights of `--dn_shrink` on finished runs, for several `kappa`, without training again |
+| `scripts/cycle_check.py` | the anchor alone under the day, the week and the shrunk week of a dataset, on the validation split |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
 | `src/layers/DLTNet_anchor.py` | the anchor: the cycle and the linear map in closed form |
 | `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |

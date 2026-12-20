@@ -12,8 +12,8 @@ kernel and the same numbers on CPU and GPU.
 
 Cycles (--dn_cycle): a learnable cycle of W steps per variable (the residual cycle forecasting of CycleNet, the
 periodic queries of TQNet): the cycle, aligned by the phase of the first step of the window, is taken out of the
-normalised window before the base forecast and added back to the forecast. W is the period of the dataset
-(src/data_provider/data_loader.py CYCLES).
+normalised window before the base forecast and added back to the forecast. W is one week of steps on every dataset
+(src/data_provider/data_loader.py cycle_steps).
 """
 import math
 
