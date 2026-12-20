@@ -599,8 +599,8 @@ MSE, which lowered it further in the runs below):
 | 30 | -0.81% | -0.08% | 10 | -2.95% | 14 |
 
 - **Validation.** The mean change levels off from `kappa = 15`. Exchange at 720 steps carries most of it (-9.4% at
-  `kappa = 15`, on 41 validation windows); without that setting the mean change is -0.10%, -0.14%, -0.18%, -0.19%,
-  -0.18% and -0.12% for the six values, largest at 15. `kappa = 20` and 30 raise the validation MSE on 5 settings
+  `kappa = 15`, on 41 validation windows); without that setting the mean change is -0.10%, -0.13%, -0.18%, -0.19%,
+  -0.17% and -0.11% for the six values, largest at 15. `kappa = 20` and 30 raise the validation MSE on 5 settings
   (Exchange at 96 and 336 steps among them), `kappa = 15` on 2 (Exchange 96 by 0.06%, ETTh2 96 by 0.09%). So
   `kappa = 15` is the default until the GPU test below decides: within 0.03 points of the largest mean change, the
   largest without Exchange at 720 steps, and lower on 13 of the 15 settings.
@@ -608,8 +608,8 @@ MSE, which lowered it further in the runs below):
   Exchange at 720 steps (0.921 against 1.301; the anchor alone scores 0.836), by 2.9% on Exchange at 336 and ETTh1 at
   720, by 0.65% on Weather at 720 and by 0.03% to 0.56% on the others but PEMS08, where they raise it by 0.06%.
 
-Runs with the weights (`--dn_shrink 15`) on the four settings where the corrections harm the test split most, against
-the runs without them (the defaults until now):
+Runs with the weights (`--dn_shrink 15`) on the four settings where the corrections harm the test split most and on
+Weather at 720 steps, where they help, against the runs without them (the defaults until now):
 
 | Setting | Validation: without | With | Change | Test: without | With | Change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -617,16 +617,19 @@ the runs without them (the defaults until now):
 | ETTh1 720 | 1.5398 | 1.5269 | -0.84% | 0.4831 | 0.4783 | -1.00% |
 | ETTh2 720 | 0.6136 | 0.6037 | -1.62% | 0.4140 | 0.4135 | -0.12% |
 | Exchange 336 | 0.3604 | 0.3570 | -0.95% | 0.3373 | 0.3415 | +1.24% |
+| Weather 720 | 0.6769 | 0.6752 | -0.25% | 0.3673 | 0.3633 | -1.11% |
 
-Choosing the checkpoint on the weighted validation MSE lowers it further than the weights alone do (-0.84% against
--0.29% on ETTh1 at 720 steps, -0.95% against -0.10% on Exchange at 336). On the test split of Exchange at 336 steps the
-run with the weights chose a later checkpoint, which scores 1.2% worse there.
+The validation MSE fell on all five, by 2.66% on average. Choosing the checkpoint on the weighted validation MSE
+lowers it further than the weights alone do (-0.84% against -0.29% on ETTh1 at 720 steps, -0.95% against -0.10% on
+Exchange at 336, -0.25% against -0.15% on Weather at 720). The test MSE fell on four (on Weather at 720 steps from
+0.367 to 0.363); on Exchange at 336 steps the run with the weights chose a later checkpoint, which scores 1.2% worse
+there.
 
 ### All variables in the mixer (`--dn_global`)
 
 The mixer lets every variable attend to its `k = 8` neighbours and one core token. On Traffic (862 sensors), where
-S-Mamba leads at every horizon, the models ahead of DLTNet mix all variables in every layer (iTransformer, S-Mamba,
-SOFTS, TimeFilter). `--dn_global 1` adds to every block, after the attention over the neighbours and their lags, an
+S-Mamba leads at every horizon, several of the models ahead of DLTNet mix all variables in every layer (iTransformer,
+S-Mamba, SOFTS, TimeFilter). `--dn_global 1` adds to every block, after the attention over the neighbours and their lags, an
 attention of every variable over all variables, as in iTransformer (pre-norm and residual, with the block's heads). Its
 output layer starts at zero and its weights are drawn without changing the others', so the model starts as the one
 without it, and its neighbours and lags stay as they are. It costs `C^2` pairs per block (memory-efficient attention on
