@@ -757,12 +757,14 @@ is for reference. The share is the median over the variables:
 | ETTm1 96 | 0.51 | 0.3539 | 0.3559 | +0.56% | 0.3043 | 0.3004 | -1.28% |
 | ETTm2 96 | 0.56 | 0.1151 | 0.1171 | +1.74% | 0.1694 | 0.1719 | +1.44% |
 | ETTm2 720 | 0.56 | 0.2771 | 0.2813 | +1.51% | 0.3875 | 0.3958 | +2.14% |
+| Weather 96 | 0.00 | 0.3884 | 0.3897 | +0.34% | 0.1605 | 0.1624 | +1.20% |
 | Exchange 96 | 0.00 | 0.1217 | 0.1216 | -0.01% | 0.0802 | 0.0828 | +3.19% |
 | Exchange 720 | 0.00 | 1.1109 | 1.1418 | +2.78% | 0.8968 | 0.8407 | -6.25% |
 | PEMS08 96 | 0.90 | 0.2364 | 0.2361 | -0.12% | 0.2005 | 0.1989 | -0.78% |
 
 - **ETT.** The weekly part raises the validation MSE on six of the seven settings, by 0.2% to 1.7%, as the anchor alone
   predicted (ETTh1 at 96 steps: -0.4%).
+- **Weather.** The share is 0 for 12 of the 21 variables, and the validation MSE rises by 0.3%, as the anchor's did.
 - **PEMS08.** The week lowers the anchor's validation MSE by 28%, the trained model's by 0.1% (test: -0.8%). The trained
   corrections make up for the day's cycle: with it the model ends at 0.2365 after six epochs, with the week at 0.2361
   after one, and then the validation MSE rises while the training loss keeps falling (0.078 against 0.127 after two
@@ -770,7 +772,7 @@ is for reference. The share is the median over the variables:
 - **Exchange.** The cycle is nearly zero (`b = 0` for 6 of the 8 rates), but the model now has one, and the layer that
   reads it changes the random start of the layers built after it: Exchange at 720 steps (41 validation windows) moves
   by +2.8% on the validation split and -6.3% on the test split from that alone.
-- Over the 10 settings the validation MSE rises by 0.80% on average (lower on 3 of them); the test MSE rises by 0.35%.
+- Over the 11 settings the validation MSE rises by 0.75% on average (lower on 3 of them); the test MSE rises by 0.43%.
   On these datasets the table had a day, and after training the week adds little there. The rule is the one way found to
   keep the week of ECL and Traffic, where a day costs the anchor 20% to 47%, without a setting per dataset; the CPU
   cannot train those, nor PEMS03, PEMS04 and PEMS07, in full. The GPU decides between the week and the day
