@@ -267,7 +267,7 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
 | `--dn_marks` | 0 | time-mark tokens in the mixer (datasets with time stamps) |
 | `--dn_patch`, `--dn_tdim`, `--dn_tblocks`, `--dn_state` | 8, 64, 1, 16 | temporal path of `mamba`: patch length, token width, bidirectional Mamba-2 blocks, state size |
 | `--dn_shrink` | 15 | `kappa`: in validation and test the corrections get the weight `n / (n + kappa)` at lead `h`, `n` = training rows / `h`; 0: off (also off with `--dn_anchor none`) |
-| `--dn_global` | 0 | 1: in every mixer block every variable also attends to all variables, after its neighbours (full attention, as in iTransformer) |
+| `--dn_global` | 0 | 1: in every mixer block every variable also attends to all variables, after its neighbours (full attention, as in iTransformer), where the neighbours are not already all the others |
 
 ## Results
 
@@ -540,18 +540,18 @@ picks checkpoints within the first few hundred steps.
 ## Long forecasts and all variables
 
 Two of the causes of [Where the third version lags](#where-the-third-version-lags) get an option each: the level of
-long forecasts (`--dn_shrink`, a default since) and the variables beyond the neighbours (`--dn_global`, for the GPU
-test).
+long forecasts (`--dn_shrink`, a default since) and the variables beyond the neighbours (`--dn_global`, off: it did not
+help on the CPU tests).
 
 ### The corrections by lead time
 
-On the GPU (the settings furthest behind, above), the trained model is worse than its anchor on the test split of
-Exchange at 336 and 720 steps and of ECL and Traffic at 720, and better at Weather 336 and 720, Traffic 96 and PEMS07
-96. What separates them is `n = N / H`, the rows of the training split divided by the horizon: how many horizons that
-do not overlap the corrections learn from. It is 7 to 26 where they hurt (Exchange 720: 7.4, Exchange 336: 15.8,
-Traffic 720: 17.1, ECL 720: 25.6) and 51 or more where they help (Weather 720: 51.2, Weather 336: 110, Traffic 96: 128,
-PEMS07 96: 176). Overlapping windows add few independent observations: a regression on `h`-step changes has about
-`N / h` of them, and its errors at neighbouring horizons are nearly the same
+On the GPU (the third version, in the table of the settings furthest behind above), the trained model is worse than
+its anchor on the test split of Exchange at 336 and 720 steps and of ECL and Traffic at 720, and better at Weather 336
+and 720, Traffic 96 and PEMS07 96. What separates them is `n = N / H`, the rows of the training split divided by the
+horizon: how many horizons that do not overlap the corrections learn from. It is 7 to 26 where they hurt (Exchange 720:
+7.4, Exchange 336: 15.8, Traffic 720: 17.1, ECL 720: 25.6) and 51 or more where they help (Weather 720: 51.2, Weather
+336: 110, Traffic 96: 128, PEMS07 96: 176). Overlapping windows add few independent observations: a regression on
+`h`-step changes has about `N / h` of them, and its errors at neighbouring horizons are nearly the same
 ([Valkanov, 2003](https://rady.ucsd.edu/_files/faculty-research/valkanov/long-horizon.pdf);
 [Boudoukh, Richardson and Whitelaw, 2008](https://www.nber.org/papers/w11841)).
 
@@ -586,8 +586,8 @@ corrections, the neighbours and their lags with them, stay in every forecast.
 
 Since training does not change, `scripts/shrink_check.py` applies the weights to finished runs: it loads their
 checkpoints and scores them without the weights and with those of several `kappa`. On the 15 CPU checkpoints of the
-frequency-loss tests (the checkpoints chosen without the weights, so a run with them can only choose better on the
-validation split, as the runs below do):
+frequency-loss tests (chosen without the weights; a run with them chooses its checkpoint on the weighted validation
+MSE, which lowered it further in the runs below):
 
 | `kappa` | Validation: mean change | Median | Lower on | Test: mean change | Lower on |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -630,28 +630,52 @@ SOFTS, TimeFilter). `--dn_global 1` adds to every block, after the attention ove
 attention of every variable over all variables, as in iTransformer (pre-norm and residual, with the block's heads). Its
 output layer starts at zero and its weights are drawn without changing the others', so the model starts as the one
 without it, and its neighbours and lags stay as they are. It costs `C^2` pairs per block (memory-efficient attention on
-the GPU); on ETT and Exchange the 8 neighbours are already all the other variables.
+the GPU). It is left out where the `k` neighbours are already all the other variables (`k = C - 1`: ETT and Exchange),
+so there the model is the one without it.
 
 <!-- global -->
+Tests on one CPU thread, seed 2021, against the frequency-loss runs of the tests above (without `--dn_shrink`, so that
+only the attention changes). The validation MSE of the best checkpoint decides; the test MSE is for reference. The
+first runs started the attention's output layer at random, as iTransformer does; the option now starts it at zero:
+
+| Setting | Variables | Validation: without | Random start | Zero start | Test: without | Random start | Zero start |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PEMS08 96 † | 170 | 0.2365 | 0.2472 (+4.51%) | 0.2444 (+3.31%) | 0.2003 | 0.2087 (+4.19%) | 0.2028 (+1.24%) |
+| Weather 96 | 21 | 0.3887 | 0.3885 (-0.04%) | 0.3889 (+0.06%) | 0.1605 | 0.1638 (+2.02%) | 0.1657 (+3.24%) |
+| Weather 720 | 21 | 0.6769 | | 0.6836 (+0.99%) | 0.3673 | | 0.3726 (+1.43%) |
+| ETTm1 96 | 7 | 0.3545 | 0.3598 (+1.51%) | left out | 0.3056 | 0.3144 (+2.87%) | left out |
+
+† Six epochs, checks after every epoch only.
+
+- **Validation.** The attention over all variables raised the validation MSE on PEMS08 and on Weather at 720 steps and
+  left it level on Weather at 96 (mean +1.45% with the zero start). On ETTm1, where the 6 neighbours are already all
+  the other variables, it raised it by 1.5%, so it is now left out wherever `k = C - 1`.
+- **PEMS08.** With the zero start it learns faster at first (validation MSE 0.255 against 0.277 after two epochs) and
+  then more slowly: after six epochs neither its validation nor its training loss is lower (training loss 0.0999
+  against 0.0980). The neighbours and the core token already carry what the other sensors add there, and the attention
+  over all 170 costs 40% to 70% more time per epoch on one CPU thread.
+- So `--dn_global` stays off. Traffic, ECL, Solar and PEMS07, where full attention could matter most, are too large for
+  CPU runs; the GPU commands below include an optional test on the eight datasets it changes.
 <!-- /global -->
 
 ### On the GPU
 
-Two steps decide both options by the validation rule over the 52 settings. The first needs no training: it applies the
-weights of several `kappa` to the checkpoints of the defaults until now (the `fredf` rows of `results_gpu_v3b.tsv`,
-their checkpoints in `checkpoints/`). The second trains the new defaults and the all-variable attention in one batch:
+Two steps decide both options by the validation rule. The first needs no training: it applies the weights of several
+`kappa` to the checkpoints of the defaults until now (the `fredf` rows of `results_gpu_v3b.tsv`, their checkpoints in
+`checkpoints/`), all 52 settings. The second trains the new defaults on every dataset and, optionally and in the same
+batch, the all-variable attention on the eight datasets where it applies (on the other five the model is the same):
 
 ```bash
 python scripts/shrink_check.py --file results/results_gpu_v3b.tsv --des fredf --kappa 5 10 15 20 30 --device cuda
 R="--device cuda --result_file results/results_gpu_v4.tsv"
 ARGS="$R --des v4" bash scripts/train_all.sh                    # the defaults (--dn_shrink 15)
-ARGS="$R --des global --dn_global 1" bash scripts/train_all.sh  # with the all-variable attention
+ARGS="$R --des global --dn_global 1" bash scripts/train_all.sh Weather ECL Traffic Solar PEMS03 PEMS04 PEMS07 PEMS08   # optional
 python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new global
 python scripts/compare_latest.py --file results/results_gpu_v4.tsv --des v4
 ```
 
 The `kappa` with the largest mean validation change over the 52 settings in the first step becomes the default, and
-`--dn_global 1` becomes one if it lowers the mean validation MSE in the second.
+`--dn_global 1` becomes one if it lowers the mean validation MSE of the 32 settings it changes in the second.
 
 ## Why the model changed
 

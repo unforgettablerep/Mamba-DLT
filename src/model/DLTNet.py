@@ -29,8 +29,8 @@ class Model(nn.Module):
        shared by the variables (channel-independent; --dn_backbone ci), plus, as a correction that starts at zero,
        --dn_backbone mixer: the neighbour mixer (src/layers/DLTNet_mixer.py; channel-dependent): variable tokens that
        attend to their neighbours (with their peak-lag buckets) and a core token of all variables (--dn_global: then
-       also to all variables); with --dn_cycle, every token also holds the segment of the variable's cycle at the phase
-       of the window (the periodic query of TQNet);
+       also to all variables, where the k neighbours are not all of them); with --dn_cycle, every token also holds the
+       segment of the variable's cycle at the phase of the window (the periodic query of TQNet);
        optional: the window mean, log standard deviation and level (where 0, the cycle, lies in the normalised window) in
        every token (--dn_stats), the time-mark tokens (--dn_marks);
        --dn_backbone mamba: the neighbour mixer, its tokens also given the temporal features of every variable: patch
@@ -98,6 +98,8 @@ class Model(nn.Module):
         if self.neighbours not in NEIGHBOUR_MODES:
             raise ValueError("--dlt_neighbours must be one of {}, got {}".format(NEIGHBOUR_MODES, self.neighbours))
         self.k = k = C - 1 if self.neighbours == "all" else max(0, min(getattr(configs, "dlt_k", 8), C - 1))
+        # --dn_global: the attention over all variables, where the k neighbours are not already all the other variables
+        self.global_attn = bool(getattr(configs, "dn_global", 0)) and k < C - 1
         self.ccf_len = getattr(configs, "dlt_ccf_len", 8000)
         self.neighbour_seed = getattr(configs, "seed", 2021)
         if self.transfer_kind != "none" and k == 0:
@@ -128,7 +130,7 @@ class Model(nn.Module):
             self.mixer = NeighbourMixer(T, H, d, getattr(configs, "dn_blocks", 2), getattr(configs, "dn_heads", 4), getattr(configs, "dn_ff", 0) or d,
                                         p, L, stats=bool(getattr(configs, "dn_stats", 0)), extra_dim=extra, phase=self.cycles is not None,
                                         n_cores=getattr(configs, "dn_cores", 1), lead=bool(getattr(configs, "dn_lead", 0)),
-                                        lags=bool(getattr(configs, "dn_mixer_lags", 1)), global_attn=bool(getattr(configs, "dn_global", 0)))
+                                        lags=bool(getattr(configs, "dn_mixer_lags", 1)), global_attn=self.global_attn)
         self._y0 = None
         # --dn_shrink kappa: in validation and test the corrections get the weight n / (n + kappa) at lead h, n = N / h with N the
         # rows of the training split. N is a buffer of every model with the anchor, so a saved model carries it and other weights

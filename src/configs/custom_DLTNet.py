@@ -20,7 +20,7 @@ def add_dltnet_parser(parser):
     parser.add_argument("--dn_cores", type=int, default=1, help="core tokens of the mixer: attention-weighted means of all variables")
     parser.add_argument("--dn_global", type=int, default=0,
                         help="1: in every mixer block, every variable also attends to all variables (full attention, as in iTransformer), "
-                             "after its neighbours and their lags")
+                             "after its neighbours and their lags; only where the --dlt_k neighbours are not already all the other variables")
     parser.add_argument("--dn_stats", type=int, default=0,
                         help="window mean, log standard deviation and level (where the cycle lies in the normalised window) in the mixer tokens (1 = on)")
     parser.add_argument("--dn_marks", type=int, default=0,
