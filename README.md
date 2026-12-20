@@ -8,7 +8,8 @@ linear map of the window. On top of it, three learned corrections add what that 
 - a neighbour mixer, in which every variable attends to its neighbours, with their lags;
 - a forward lead-lag transfer, which moves every variable as its neighbours moved, at their lags.
 
-The corrections start at zero, so training starts from the closed-form forecaster. A Mamba-2 temporal path is optional
+The corrections start at zero, so training starts from the closed-form forecaster, and at long lead times they are
+shrunk toward it, the more the fewer horizons the training split holds. A Mamba-2 temporal path is optional
 (`--dn_backbone mamba`). This repository holds the model and its full training pipeline on the standard benchmarks:
 ETT, Weather, ECL, Traffic, Exchange, Solar and PEMS.
 
@@ -70,8 +71,11 @@ With the defaults:
      of each window.
 4. **Neighbours.** Every variable gets `k` source variables: those with the largest `|CCF|` over lags `0..L` of the
    first differences on the training split, each with the lag of its peak. The mixer and the transfer share them.
-5. **Output.** `y = y0 + g_obs(h) f_obs + g_pred(h) f_pred`, with per-step gains that start at 1. The window's mean and
-   standard deviation are then put back, and the cycle is added.
+5. **Output.** `y = y0 + g_obs(h) f_obs + g_pred(h) f_pred`, with per-step gains that start at 1. In validation and
+   test the corrections (`y` minus the linear map's forecast) are multiplied by `w(h) = n / (n + 15)` at lead `h`, with
+   `n = N / h` for the `N` rows of the training split (`--dn_shrink 15`; [Long forecasts and all
+   variables](#long-forecasts-and-all-variables)). The window's mean and standard deviation are then put back, and the
+   cycle is added.
 
 `--dn_anchor none` gives the second version of DLTNet. Its cycle is learned from zero in the normalised window (as in
 CycleNet), and its linear map and corrections are trained from PyTorch's initialisation; add `--warmup 0 --val_steps 0`
@@ -95,8 +99,9 @@ Adam runs at 3e-3 for at most 20 epochs. The rate rises linearly from 0 over the
 3e-3 for two epochs, and is then halved after every epoch. The MSE over every validation window is checked every 50
 training steps and after every epoch (`--val_steps 50`). The best checkpoint is tested, and training stops after 3
 epochs without a better one. Every run first prints the anchor's validation MSE as epoch 0. The anchor is not a
-checkpoint: the tested model always holds its trained corrections, the neighbours and their lags with them. The
-configuration is the same on every dataset:
+checkpoint: the tested model always holds its trained corrections, the neighbours and their lags with them (with the
+weights of `--dn_shrink`, at least 0.33 at every lead on these benchmarks). The configuration is the same on every
+dataset:
 
 | Setting | Value | Setting | Value |
 | --- | --- | --- | --- |
@@ -108,6 +113,7 @@ configuration is the same on every dataset:
 | base `--dn_backbone` | `mixer` | mixer `--dn_blocks`, `--dn_heads`, token width | 2, 4, `--d_model` |
 | cycle `--dn_cycle` | 1 (length: the dataset's period) | window statistics, time marks in the mixer | off |
 | seed | 2021 | forecast loss `--freq_loss` | 0.8 (FreDF) |
+| shrinkage by lead time `--dn_shrink` | 15 (validation and test) | all-variable attention in the mixer `--dn_global` | 0 (off) |
 
 The cycle length is a property of the data, not a setting tuned per dataset: one day in steps, or one week for the
 hourly ECL and Traffic, as in CycleNet and TQNet. Exchange (daily rates) has no cycle.
@@ -136,22 +142,22 @@ are not bit-identical to CPU runs, so give them a result file of their own. Star
 have the validation MSE (`val_mse`, `anchor_val_mse`), and a file begun by an earlier version keeps its columns.
 
 ```bash
-export ARGS="--device cuda --result_file results/results_gpu_v3b.tsv"  # read by scripts/train.sh
+export ARGS="--device cuda --result_file results/results_gpu_v4.tsv"   # read by scripts/train.sh
 bash scripts/train.sh PEMS04                               # one dataset at its horizons
 CUDA_VISIBLE_DEVICES=1 bash scripts/train.sh Traffic       # on another card
 bash scripts/train_all.sh                                  # every dataset
-python scripts/results_table.py --file results/results_gpu_v3b.tsv
+python scripts/results_table.py --file results/results_gpu_v4.tsv
 ```
 
 Variants go into the same file under their own label (`--des`), and the table takes the label:
 
 ```bash
-R="--device cuda --result_file results/results_gpu_v3b.tsv"
+R="--device cuda --result_file results/results_gpu_v4.tsv"
 ARGS="$R --des v2 --dn_anchor none --warmup 0 --val_steps 0" bash scripts/train_all.sh    # the second version
 ARGS="$R --des nonorm --use_norm 0" bash scripts/train.sh PEMS04     # the baselines' choice on PEMS03/04/07, not the method
 ARGS="$R --des mamba --dn_backbone mamba" bash scripts/train_all.sh  # the Mamba-2 temporal path
-python scripts/results_table.py --file results/results_gpu_v3b.tsv --des v2
-python scripts/compare_runs.py --file results/results_gpu_v3b.tsv --base "" --new v2    # against the defaults (no label)
+python scripts/results_table.py --file results/results_gpu_v4.tsv --des v2
+python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base "" --new v2    # against the defaults (no label)
 ```
 
 `results_gpu.tsv`, `results_gpu_v3.tsv` and `results_gpu_v3b.tsv` at the repository root hold the GPU runs of the
@@ -260,6 +266,8 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
 | `--dn_stats` | 0 | window mean, log standard deviation and level (where the cycle lies in the normalised window) in the mixer tokens |
 | `--dn_marks` | 0 | time-mark tokens in the mixer (datasets with time stamps) |
 | `--dn_patch`, `--dn_tdim`, `--dn_tblocks`, `--dn_state` | 8, 64, 1, 16 | temporal path of `mamba`: patch length, token width, bidirectional Mamba-2 blocks, state size |
+| `--dn_shrink` | 15 | `kappa`: in validation and test the corrections get the weight `n / (n + kappa)` at lead `h`, `n` = training rows / `h`; 0: off (also off with `--dn_anchor none`) |
+| `--dn_global` | 0 | 1: in every mixer block every variable also attends to all variables, after its neighbours (full attention, as in iTransformer) |
 
 ## Results
 
@@ -357,7 +365,8 @@ What the comparison can and cannot say:
   hold: Weather's cycle, Traffic's 862 sensors (S-Mamba, SOFTS and TimeFilter mix all variables), PEMS07's
   normalisation, and the level of long forecasts. Exchange shows the last most clearly: at 720 steps the anchor alone
   scores 0.836 on the test split, OLinear 0.837 and the trained model 1.345, and the 41 validation windows of that
-  setting do not show it.
+  setting do not show it. [Long forecasts and all variables](#long-forecasts-and-all-variables) has the next step on
+  the first two and the last.
 
 ## Where the third version lags
 
@@ -527,6 +536,122 @@ The 52 settings of `results_gpu_v3.tsv` took 3.9 hours of training. `--weight_de
 tested: AdamW shrinks a weight by `lr x wd` per step (3e-4 at `wd = 0.1`), and on ETTh and Exchange the validation
 picks checkpoints within the first few hundred steps.
 <!-- /freq -->
+
+## Long forecasts and all variables
+
+Two of the causes of [Where the third version lags](#where-the-third-version-lags) get an option each: the level of
+long forecasts (`--dn_shrink`, a default since) and the variables beyond the neighbours (`--dn_global`, for the GPU
+test).
+
+### The corrections by lead time
+
+On the GPU (the settings furthest behind, above), the trained model is worse than its anchor on the test split of
+Exchange at 336 and 720 steps and of ECL and Traffic at 720, and better at Weather 336 and 720, Traffic 96 and PEMS07
+96. What separates them is `n = N / H`, the rows of the training split divided by the horizon: how many horizons that
+do not overlap the corrections learn from. It is 7 to 26 where they hurt (Exchange 720: 7.4, Exchange 336: 15.8,
+Traffic 720: 17.1, ECL 720: 25.6) and 51 or more where they help (Weather 720: 51.2, Weather 336: 110, Traffic 96: 128,
+PEMS07 96: 176). Overlapping windows add few independent observations: a regression on `h`-step changes has about
+`N / h` of them, and its errors at neighbouring horizons are nearly the same
+([Valkanov, 2003](https://rady.ucsd.edu/_files/faculty-research/valkanov/long-horizon.pdf);
+[Boudoukh, Richardson and Whitelaw, 2008](https://www.nber.org/papers/w11841)).
+
+Within a horizon the CPU checkpoints of the frequency-loss tests show the same. The change of the test MSE that the
+trained corrections make, by lead time (`python scripts/band_change.py` gives it by frequency instead):
+
+| Setting | `n` | 1-24 | 25-48 | 49-96 | 97-192 | 193-336 | 337-720 | All |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Exchange 720 | 7.4 | +2.4% | +8.6% | +11.1% | +22.3% | +52.7% | +58.7% | +55.6% |
+| ETTh1 720 | 12.0 | +0.0% | +0.8% | +2.8% | +2.1% | +5.1% | +7.9% | +6.0% |
+| Exchange 336 | 15.8 | -0.4% | -2.7% | -2.9% | +1.5% | +6.4% | | +4.6% |
+| ETTm2 720 | 48.0 | -0.8% | +2.9% | +0.2% | -1.2% | -2.1% | -1.9% | -1.7% |
+| Weather 720 | 51.2 | -17.8% | -21.7% | -14.4% | -10.6% | -5.9% | -3.1% | -5.4% |
+
+Where `n` is small the harm grows with the lead time. No one correction causes it. On the test split of Exchange at
+720 steps the anchor scores 0.836, with the MLP and the mixer 0.840, with the transfer 1.344, and with all three 1.301;
+on ETTh1 at 720 steps the mixer takes the anchor's 0.456 to 0.481; on Weather at 720 steps every correction helps
+(0.388 for the anchor, 0.370 with the MLP and the mixer, 0.367 with all three).
+
+### Shrinking the corrections by lead time (`--dn_shrink`)
+
+`--dn_shrink kappa` multiplies the corrections at lead `h` (the forecast minus the linear map's) by
+
+`w(h) = n / (n + kappa)`,  `n = N / h`,
+
+the weight a normal prior gives the mean of `n` noisy observations when the noise variance is `kappa` times the prior
+variance: the posterior mean of the correction. The weights act in validation and test, so a run chooses its checkpoint
+on the forecast it is tested with. They do not act in training, where the output rows of every lead would only grow by
+`1 / w(h)` to undo them. At `kappa = 15` and 720 steps `w` is 0.33 on Exchange, 0.44 on ETTh, 0.53 on Traffic, 0.63 on
+ECL and 0.76 to 0.77 on ETTm, Weather and Solar; at 96 steps it is 0.79 on Exchange and 0.86 to 0.96 elsewhere. The
+corrections, the neighbours and their lags with them, stay in every forecast.
+
+Since training does not change, `scripts/shrink_check.py` applies the weights to finished runs: it loads their
+checkpoints and scores them without the weights and with those of several `kappa`. On the 15 CPU checkpoints of the
+frequency-loss tests (the checkpoints chosen without the weights, so a run with them can only choose better on the
+validation split, as the runs below do):
+
+| `kappa` | Validation: mean change | Median | Lower on | Test: mean change | Lower on |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 3 | -0.39% | -0.03% | 14 of 15 | -1.13% | 15 of 15 |
+| 5 | -0.54% | -0.06% | 14 | -1.57% | 15 |
+| 10 | -0.73% | -0.11% | 13 | -2.20% | 15 |
+| 15 | -0.80% | -0.09% | 13 | -2.53% | 14 |
+| 20 | -0.83% | -0.08% | 10 | -2.73% | 14 |
+| 30 | -0.81% | -0.08% | 10 | -2.95% | 14 |
+
+- **Validation.** The mean change levels off from `kappa = 15`. Exchange at 720 steps carries most of it (-9.4% at
+  `kappa = 15`, on 41 validation windows); without that setting the mean change is -0.10%, -0.14%, -0.18%, -0.19%,
+  -0.18% and -0.12% for the six values, largest at 15. `kappa = 20` and 30 raise the validation MSE on 5 settings
+  (Exchange at 96 and 336 steps among them), `kappa = 15` on 2 (Exchange 96 by 0.06%, ETTh2 96 by 0.09%). So
+  `kappa = 15` is the default until the GPU test below decides: within 0.03 points of the largest mean change, the
+  largest without Exchange at 720 steps, and lower on 13 of the 15 settings.
+- **Test** (development data). The weights lower the test MSE of 14 of the 15 settings at `kappa = 15`: by 29% on
+  Exchange at 720 steps (0.921 against 1.301; the anchor alone scores 0.836), by 2.9% on Exchange at 336 and ETTh1 at
+  720, by 0.65% on Weather at 720 and by 0.03% to 0.56% on the others but PEMS08, where they raise it by 0.06%.
+
+Runs with the weights (`--dn_shrink 15`) on the four settings where the corrections harm the test split most, against
+the runs without them (the defaults until now):
+
+| Setting | Validation: without | With | Change | Test: without | With | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Exchange 720 | 1.2291 | 1.1109 | -9.62% | 1.3006 | 0.8968 | -31.05% |
+| ETTh1 720 | 1.5398 | 1.5269 | -0.84% | 0.4831 | 0.4783 | -1.00% |
+| ETTh2 720 | 0.6136 | 0.6037 | -1.62% | 0.4140 | 0.4135 | -0.12% |
+| Exchange 336 | 0.3604 | 0.3570 | -0.95% | 0.3373 | 0.3415 | +1.24% |
+
+Choosing the checkpoint on the weighted validation MSE lowers it further than the weights alone do (-0.84% against
+-0.29% on ETTh1 at 720 steps, -0.95% against -0.10% on Exchange at 336). On the test split of Exchange at 336 steps the
+run with the weights chose a later checkpoint, which scores 1.2% worse there.
+
+### All variables in the mixer (`--dn_global`)
+
+The mixer lets every variable attend to its `k = 8` neighbours and one core token. On Traffic (862 sensors), where
+S-Mamba leads at every horizon, the models ahead of DLTNet mix all variables in every layer (iTransformer, S-Mamba,
+SOFTS, TimeFilter). `--dn_global 1` adds to every block, after the attention over the neighbours and their lags, an
+attention of every variable over all variables, as in iTransformer (pre-norm and residual, with the block's heads). Its
+output layer starts at zero and its weights are drawn without changing the others', so the model starts as the one
+without it, and its neighbours and lags stay as they are. It costs `C^2` pairs per block (memory-efficient attention on
+the GPU); on ETT and Exchange the 8 neighbours are already all the other variables.
+
+<!-- global -->
+<!-- /global -->
+
+### On the GPU
+
+Two steps decide both options by the validation rule over the 52 settings. The first needs no training: it applies the
+weights of several `kappa` to the checkpoints of the defaults until now (the `fredf` rows of `results_gpu_v3b.tsv`,
+their checkpoints in `checkpoints/`). The second trains the new defaults and the all-variable attention in one batch:
+
+```bash
+python scripts/shrink_check.py --file results/results_gpu_v3b.tsv --des fredf --kappa 5 10 15 20 30 --device cuda
+R="--device cuda --result_file results/results_gpu_v4.tsv"
+ARGS="$R --des v4" bash scripts/train_all.sh                    # the defaults (--dn_shrink 15)
+ARGS="$R --des global --dn_global 1" bash scripts/train_all.sh  # with the all-variable attention
+python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new global
+python scripts/compare_latest.py --file results/results_gpu_v4.tsv --des v4
+```
+
+The `kappa` with the largest mean validation change over the 52 settings in the first step becomes the default, and
+`--dn_global 1` becomes one if it lowers the mean validation MSE in the second.
 
 ## Why the model changed
 
@@ -724,6 +849,7 @@ configs = SimpleNamespace(
     dn_backbone="mixer", dn_blocks=2, dn_heads=4, dn_ff=0,
     dn_cycle=1, cycle_len=24,                   # the cycle and its length in steps (a day of hourly data)
     dn_transfer="basis", dn_parts="both", dn_dynamic=1, dn_aux=0.5, dn_train="joint", freq_loss=0.8,   # FreDF's loss
+    dn_shrink=15,                               # the corrections by lead time, in eval mode (model.eval())
     dlt_k=8, dlt_L=48, dlt_dyn_dim=16, dlt_ccf_len=8000, dlt_neighbours="ccf", seed=2021)
 model = Model(configs)
 model.prepare(train_values)                    # [steps, variables], the scaled training split: the anchor and the neighbours
@@ -739,9 +865,10 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 - **Phase.** `start` [batch] is the row of the first step of every window in the whole series (the loaders of
   `src/data_provider/data_loader.py` give it); the cycle is read at `start mod cycle_len`. With `dn_cycle=0` it is not
   needed.
-- **Saved models.** The anchor, the neighbours and their lags are parameters and buffers of the model, so a saved
-  `state_dict` carries them, and a loaded model needs no `prepare`. Checkpoints of the second version load with
-  `dn_anchor="none"`.
+- **Saved models.** The anchor, the neighbours, their lags and the number of training rows (for `dn_shrink`) are
+  parameters and buffers of the model, so a saved `state_dict` carries them, and a loaded model needs no `prepare`.
+  A checkpoint saved before `--dn_shrink` loads too, and needs `prepare` (or `model.n_train`) for the weights.
+  Checkpoints of the second version load with `dn_anchor="none"`.
 - **Unused arguments.** `forward` reads the time marks (its second argument) only with `dn_marks=1` and ignores the
   decoder input.
 - **Lag-aligned loss.** `src/utils/losses.py` has it; the pairs are `model.idx` and `model.lag`.
@@ -757,6 +884,7 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `scripts/compare_runs.py` | two labels of a result file, setting by setting: the validation MSE first, then the test MSE |
 | `scripts/band_change.py` | the change of the MSE that a run's corrections make, over the frequency bins of the horizon |
 | `scripts/compare_latest.py` | the test results against those reported for the latest models (look-back 96) |
+| `scripts/shrink_check.py` | the weights of `--dn_shrink` on finished runs, for several `kappa`, without training again |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
 | `src/layers/DLTNet_anchor.py` | the anchor: the cycle and the linear map in closed form |
 | `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |

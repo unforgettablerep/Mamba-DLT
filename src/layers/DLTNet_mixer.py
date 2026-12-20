@@ -10,9 +10,12 @@ attend to
     embedding of the bucket of its peak lag (0, 1, 2-3, 4-7, ... up to L);
     a core token: the attention-weighted mean of all variables, for the patterns they share;
     the time-mark tokens (calendar features of the window, on the datasets with time stamps);
-then a feed-forward layer per token. A linear head maps each token to the horizon; it starts at zero, so the mixer
-adds a correction to the channel-independent forecast and the model starts as --dn_backbone ci. The attention costs
-C (k + 2 + marks) pairs instead of C^2, so PEMS07 and Traffic (883 and 862 variables) train like the smaller datasets.
+then a feed-forward layer per token. With --dn_global a block also lets every variable attend to all variables after
+its neighbours (full attention over the C tokens, as in iTransformer: a pre-norm residual layer between the two), for
+the dependencies the k neighbours miss. A linear head maps each token to the horizon; it starts at zero, so the mixer
+adds a correction to the channel-independent forecast and the model starts as --dn_backbone ci. The neighbour attention
+costs C (k + 2 + marks) pairs instead of C^2, so PEMS07 and Traffic (883 and 862 variables) train like the smaller
+datasets; --dn_global adds the C^2 pairs (as memory-efficient attention where the device has it).
 """
 import math
 
@@ -35,9 +38,9 @@ def lag_buckets(lag):
 
 class MixerBlock(nn.Module):
     """Pre-norm block: attention of every variable over itself, its neighbours, the core token and the time-mark tokens,
-    then a feed-forward layer per token; both residual."""
+    (global_attn: then over all variables,) then a feed-forward layer per token; all residual."""
 
-    def __init__(self, D, n_heads, d_ff, dropout, n_buckets, n_cores=1):
+    def __init__(self, D, n_heads, d_ff, dropout, n_buckets, n_cores=1, global_attn=False):
         super().__init__()
         if D % n_heads:
             raise ValueError("--d_model ({}) must be a multiple of --dn_heads ({})".format(D, n_heads))
@@ -51,6 +54,14 @@ class MixerBlock(nn.Module):
         self.pool = nn.Linear(D, n_cores)                             # one set of pooling weights per core token
         self.ff = nn.Sequential(nn.Linear(D, d_ff), nn.GELU(), nn.Dropout(dropout), nn.Linear(d_ff, D))
         self.drop = nn.Dropout(dropout)
+        self.p = dropout
+        self.glob = None
+        if global_attn:                                               # made after the others, without changing their initial values
+            rng = torch.get_rng_state()
+            self.glob = nn.ModuleDict({"norm": nn.LayerNorm(D), "qkv": nn.Linear(D, 3 * D), "out": nn.Linear(D, D)})
+            torch.set_rng_state(rng)
+            nn.init.zeros_(self.glob["out"].weight)                    # its output starts at zero: the block starts as without it
+            nn.init.zeros_(self.glob["out"].bias)
 
     def forward(self, z, marks, nb, bucket, lead=None):
         """z [B, C, D] variable tokens, marks [B, M, D] or None, nb [C, 1 + k] the variable and its neighbours, bucket
@@ -76,6 +87,10 @@ class MixerBlock(nn.Module):
         n = nb.shape[1]
         o = torch.einsum("bchj,bcjhd->bchd", a[..., :n], vn) + torch.einsum("bchg,bghd->bchd", a[..., n:], vg)
         z = z + self.drop(self.out(o.reshape(B, C, D)))
+        if self.glob is not None:                                      # every variable over all variables
+            q, k, v = self.glob["qkv"](self.glob["norm"](z)).view(B, C, 3, self.heads, self.dh).permute(2, 0, 3, 1, 4)
+            o = F.scaled_dot_product_attention(q, k, v, dropout_p=self.p if self.training else 0.0)      # [B, heads, C, dh]
+            z = z + self.drop(self.glob["out"](o.transpose(1, 2).reshape(B, C, D)))
         return z + self.drop(self.ff(self.norm2(z)))
 
 
@@ -84,7 +99,8 @@ class NeighbourMixer(nn.Module):
     [B, C, extra_dim], e.g. the temporal path, cycle segments at the phase of the window [B, C, T]) -> [B, C, H],
     zero at initialisation"""
 
-    def __init__(self, T, H, D, n_blocks, n_heads, d_ff, dropout, L, stats=True, extra_dim=0, phase=False, n_cores=1, lead=False, lags=True):
+    def __init__(self, T, H, D, n_blocks, n_heads, d_ff, dropout, L, stats=True, extra_dim=0, phase=False, n_cores=1, lead=False, lags=True,
+                 global_attn=False):
         super().__init__()
         self.L, self.use_lags = L, lags
         self.embed = nn.Linear(T, D)
@@ -93,7 +109,7 @@ class NeighbourMixer(nn.Module):
         self.extra = nn.Linear(extra_dim, D) if extra_dim else None             # extra features into the token
         self.extra_head = nn.Linear(extra_dim, H) if extra_dim else None        # and straight to the horizon
         self.n_buckets = n_lag_buckets(L)
-        self.blocks = nn.ModuleList([MixerBlock(D, n_heads, d_ff, dropout, self.n_buckets, n_cores) for _ in range(n_blocks)])
+        self.blocks = nn.ModuleList([MixerBlock(D, n_heads, d_ff, dropout, self.n_buckets, n_cores, global_attn) for _ in range(n_blocks)])
         # the lead segment of every neighbour: its last tau values, which fall in the variable's horizon (steps 1..tau),
         # embedded into the key and value of the neighbour, in every block. Zero at initialisation, without a bias (a
         # neighbour at lag 0 adds nothing), and made without drawing random numbers: the other parameters, the batches and

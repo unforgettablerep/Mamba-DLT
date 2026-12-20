@@ -18,6 +18,9 @@ def add_dltnet_parser(parser):
     parser.add_argument("--dn_lead", type=int, default=0,
                         help="1: the lead segment of every neighbour (its last tau values, in the variable's horizon) embedded into its key and value")
     parser.add_argument("--dn_cores", type=int, default=1, help="core tokens of the mixer: attention-weighted means of all variables")
+    parser.add_argument("--dn_global", type=int, default=0,
+                        help="1: in every mixer block, every variable also attends to all variables (full attention, as in iTransformer), "
+                             "after its neighbours and their lags")
     parser.add_argument("--dn_stats", type=int, default=0,
                         help="window mean, log standard deviation and level (where the cycle lies in the normalised window) in the mixer tokens (1 = on)")
     parser.add_argument("--dn_marks", type=int, default=0,
@@ -46,6 +49,9 @@ def add_dltnet_parser(parser):
     parser.add_argument("--dn_parts", type=str, default="both", choices=list(PARTS),
                         help="parts of the transfer: both, obs (the observed changes of the leaders only), pred (the changes of their base forecasts only)")
     parser.add_argument("--dn_dynamic", type=int, default=1, help="input-dependent transfer coefficients (1 = on, 0 = static)")
+    parser.add_argument("--dn_shrink", type=float, default=15.0,
+                        help="kappa: in validation and test the corrections (the forecast minus the linear map's) get the weight n / (n + kappa) "
+                             "at lead h, n = training rows / h, the h-step moves the training split holds; 0: off (also off with --dn_anchor none)")
     parser.add_argument("--dn_aux", type=float, default=0.5, help="weight of the MSE of the base forecast added to the training loss; 0 = off")
     parser.add_argument("--dn_train", type=str, default="joint", choices=list(TRAININGS),
                         help="joint: base and transfer together; twostage (validation guard): the base alone first, then the transfer alone "

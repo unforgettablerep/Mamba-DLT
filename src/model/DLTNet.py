@@ -28,8 +28,9 @@ class Model(nn.Module):
     1. base: per-window normalisation (RevIN without affine; --use_norm), then the linear map of the window plus an MLP
        shared by the variables (channel-independent; --dn_backbone ci), plus, as a correction that starts at zero,
        --dn_backbone mixer: the neighbour mixer (src/layers/DLTNet_mixer.py; channel-dependent): variable tokens that
-       attend to their neighbours (with their peak-lag buckets) and a core token of all variables; with --dn_cycle, every
-       token also holds the segment of the variable's cycle at the phase of the window (the periodic query of TQNet);
+       attend to their neighbours (with their peak-lag buckets) and a core token of all variables (--dn_global: then
+       also to all variables); with --dn_cycle, every token also holds the segment of the variable's cycle at the phase
+       of the window (the periodic query of TQNet);
        optional: the window mean, log standard deviation and level (where 0, the cycle, lies in the normalised window) in
        every token (--dn_stats), the time-mark tokens (--dn_marks);
        --dn_backbone mamba: the neighbour mixer, its tokens also given the temporal features of every variable: patch
@@ -39,7 +40,12 @@ class Model(nn.Module):
        split, as the DLT branch selects them): the change of a leader over [T - 1 - tau, T - 1 + h - tau], its observed
        part f_obs and the part on its base forecast f_pred; kernels --dn_transfer, coefficients alpha_ij, input-dependent
        with --dn_dynamic 1 (alpha_ij (1 + tanh(MLP([s_i || s_j]))), last layer zero-initialised, as dltdyn);
-    3. y = y0 + g_obs(h) f_obs + g_pred(h) f_pred with per-step gains (initial value 1).
+    3. y = y0 + g_obs(h) f_obs + g_pred(h) f_pred with per-step gains (initial value 1);
+    4. --dn_shrink kappa, in validation and test: the corrections (y minus the forecast of the linear map, the
+       anchor's with --dn_anchor_lr 0) times w(h) = n / (n + kappa) at lead h, n = N / h for the N rows of the
+       training split, the h-step moves the corrections learn from (lead_weights(): the posterior mean of a correction
+       seen n times, with a noise variance kappa times its prior's). Not in training, where the rows of every lead
+       would only grow by 1 / w(h).
     Training adds --dn_aux x L(y0, y) (deep supervision: y0 stays a forecast of its own, the input of f_pred) through
     extra_loss(), which the training loop adds to its loss (README.md: the loss DLTNet was trained with); L is the loss
     of the forecast with configs.freq_loss (src/utils/losses.py forecast_loss; run.py: 0.8, FreDF's), the MSE without it.
@@ -122,8 +128,14 @@ class Model(nn.Module):
             self.mixer = NeighbourMixer(T, H, d, getattr(configs, "dn_blocks", 2), getattr(configs, "dn_heads", 4), getattr(configs, "dn_ff", 0) or d,
                                         p, L, stats=bool(getattr(configs, "dn_stats", 0)), extra_dim=extra, phase=self.cycles is not None,
                                         n_cores=getattr(configs, "dn_cores", 1), lead=bool(getattr(configs, "dn_lead", 0)),
-                                        lags=bool(getattr(configs, "dn_mixer_lags", 1)))
+                                        lags=bool(getattr(configs, "dn_mixer_lags", 1)), global_attn=bool(getattr(configs, "dn_global", 0)))
         self._y0 = None
+        # --dn_shrink kappa: in validation and test the corrections get the weight n / (n + kappa) at lead h, n = N / h with N the
+        # rows of the training split. N is a buffer of every model with the anchor, so a saved model carries it and other weights
+        # can be tried on it afterwards (scripts/shrink_check.py). Off with --dn_anchor none, which has no anchor to shrink toward
+        self.shrink = float(getattr(configs, "dn_shrink", 0.0) or 0.0) if self.anchor == "probe" else 0.0
+        if self.anchor == "probe":
+            self.register_buffer("n_train", torch.zeros(()))
         if self.transfer_kind != "none" or self.backbone != "ci":              # the neighbours of the transfer and the mixer
             self.register_buffer("idx", torch.zeros(C, k, dtype=torch.long))
             self.register_buffer("lag", torch.zeros(C, k, dtype=torch.long))
@@ -198,6 +210,8 @@ class Model(nn.Module):
             self.linear.bias.copy_(torch.as_tensor(a["bias"]))
             print("[DLTNet] anchor: cycle {}{}, linear map (training MSE {:.4f})".format(
                 "of {} steps".format(W) if W > 1 else "none", " and one in the normalised window" if a["ncycle"] is not None else "", a["train_mse"]))
+        if hasattr(self, "n_train"):
+            self.n_train.fill_(float(values.shape[0]))
         if hasattr(self, "prepared"):
             self.prepared.fill_(True)
         if not hasattr(self, "idx"):
@@ -223,6 +237,20 @@ class Model(nn.Module):
         nb, bucket, lags = self.mixer.graph(self.idx, self.lag)
         extra = self.temporal(xn) if self.backbone == "mamba" else None
         return y0 + self.mixer(xn, stats, marks, nb, bucket, extra, query, lags)
+
+    def lead_weights(self):
+        """--dn_shrink: the weight of the corrections at every lead h = 1..H, n / (n + kappa) with n = N / h [H]"""
+        if not bool(self.n_train > 0):
+            raise RuntimeError("DLTNet --dn_shrink: the rows of the training split are unknown (a checkpoint saved before --dn_shrink); "
+                               "call model.prepare(train_data) or fill model.n_train")
+        n = self.n_train / torch.arange(1, self.pred_len + 1, device=self.n_train.device, dtype=torch.float32)
+        return n / (n + self.shrink)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        key = prefix + "n_train"
+        if hasattr(self, "n_train") and key not in state_dict:              # a checkpoint saved before --dn_shrink: keep the rows that
+            state_dict[key] = self.n_train.detach().clone()                    # prepare() counted (0 without it)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def coefficients(self, xn):
         """alpha [C, k, R] (basis) or [C, k] (one tap), times 1 + tanh(MLP([s_i || s_j])) with --dn_dynamic 1: [B, C, k, ...]"""
@@ -290,6 +318,9 @@ class Model(nn.Module):
                 y = y + self.g_obs * f_obs
             if f_pred is not None:
                 y = y + self.g_pred * f_pred
+        if self.shrink > 0 and not self.training:                          # the corrections, shrunk toward the anchor by lead time
+            anchor = self.linear(xn)
+            y = anchor + self.lead_weights() * (y - anchor)
         if cyc is not None and not raw:                                    # forecasts of the residual, plus the cycle
             y, y0 = y + cyc, y0 + cyc
         if ncyc is not None:
