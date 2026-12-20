@@ -41,8 +41,8 @@ class Model(nn.Module):
        with --dn_dynamic 1 (alpha_ij (1 + tanh(MLP([s_i || s_j]))), last layer zero-initialised, as dltdyn);
     3. y = y0 + g_obs(h) f_obs + g_pred(h) f_pred with per-step gains (initial value 1).
     Training adds --dn_aux x L(y0, y) (deep supervision: y0 stays a forecast of its own, the input of f_pred) through
-    extra_loss(), which the training loop adds to its loss (README.md: the loss DLTNet was trained with); L is the MSE
-    or, with --freq_loss, the loss of the forecast (src/utils/losses.py forecast_loss).
+    extra_loss(), which the training loop adds to its loss (README.md: the loss DLTNet was trained with); L is the loss
+    of the forecast with configs.freq_loss (src/utils/losses.py forecast_loss; run.py: 0.8, FreDF's), the MSE without it.
     --dn_train twostage (the validation guard, run by the training loop with close_branch(), backbone_parameters() and
     branch_parameters()): stage 1 trains the base alone with the transfer closed (skipped and frozen, no auxiliary loss),
     drawing the same random numbers as --dn_transfer none; stage 2 trains the transfer alone on the frozen base and keeps

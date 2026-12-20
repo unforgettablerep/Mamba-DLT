@@ -23,7 +23,7 @@ class Experiment:
     """Training, validation and test of DLTNet on one dataset and horizon.
 
     Training loss: (1 - a) L + a L_lag (--lag_loss a; the pairs and lags of the model's neighbours) + the model's
-    extra_loss (--dn_aux x L of the base forecast), with L the MSE or, with --freq_loss b, (1 - b) MSE + b mean |F(e)|,
+    extra_loss (--dn_aux x L of the base forecast), with L = (1 - b) MSE + b mean |F(e)| (--freq_loss b, 0.8; 0: the MSE),
     F the orthonormal DFT of the error e over the horizon (FreDF; src/utils/losses.py forecast_loss). --weight_decay: AdamW's decoupled weight decay on the
     trained parameters (the anchor stays fixed). Early stopping on the validation MSE over every validation window,
     checked after every epoch and, with --val_steps N, every N steps (the patience stays in epochs); the best checkpoint

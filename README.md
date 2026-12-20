@@ -81,10 +81,14 @@ and the tests behind the defaults.
 
 ## Training
 
-The loss is `(1 - a) MSE + a L_lag + dn_aux MSE(y0)`:
+The loss is `(1 - a) L + a L_lag + dn_aux L(y0)`:
 
-- `L_lag` is the lag-aligned residual loss: the mean of `|e_i(t) - e_j(t - tau_ij)|`, where `e` is the forecast minus
-  the target. It is taken over the selected pairs and the horizon steps `t >= tau_ij`, with `a = 0.5` (`--lag_loss`).
+- `L` is the loss of FreDF ([Wang et al., ICLR 2025](https://arxiv.org/abs/2402.02399)), `(1 - b) MSE + b mean |F(e)|`,
+  where `e` is the forecast minus the target and `F` the orthonormal DFT over the horizon, with `b = 0.8`
+  (`--freq_loss`; 0 gives the MSE of the third version). It weighs the level of a long forecast less than the MSE does;
+  [Where the third version lags](#where-the-third-version-lags) has the tests that made it the default.
+- `L_lag` is the lag-aligned residual loss: the mean of `|e_i(t) - e_j(t - tau_ij)|`. It is taken over the selected
+  pairs and the horizon steps `t >= tau_ij`, with `a = 0.5` (`--lag_loss`).
 - The last term keeps the base forecast a forecast of its own (`--dn_aux 0.5`).
 
 Adam runs at 3e-3 for at most 20 epochs. The rate rises linearly from 0 over the first epoch (`--warmup 1`), stays at
@@ -103,7 +107,7 @@ configuration is the same on every dataset:
 | normalisation `--use_norm` | 1 (RevIN) | anchor `--dn_anchor`, `--dn_anchor_lr` | `probe`, 0 (fixed) |
 | base `--dn_backbone` | `mixer` | mixer `--dn_blocks`, `--dn_heads`, token width | 2, 4, `--d_model` |
 | cycle `--dn_cycle` | 1 (length: the dataset's period) | window statistics, time marks in the mixer | off |
-| seed | 2021 | | |
+| seed | 2021 | forecast loss `--freq_loss` | 0.8 (FreDF) |
 
 The cycle length is a property of the data, not a setting tuned per dataset: one day in steps, or one week for the
 hourly ECL and Traffic, as in CycleNet and TQNet. Exchange (daily rates) has no cycle.
@@ -150,7 +154,8 @@ python scripts/results_table.py --file results/results_gpu_v3b.tsv --des v2
 python scripts/compare_runs.py --file results/results_gpu_v3b.tsv --base "" --new v2    # against the defaults (no label)
 ```
 
-`results_gpu.tsv` and `results_gpu_v3.tsv` at the repository root hold the GPU runs of the first and the third version.
+`results_gpu.tsv`, `results_gpu_v3.tsv` and `results_gpu_v3b.tsv` at the repository root hold the GPU runs of the
+first version, of the third, and of the third again (`--des v3`) next to the defaults (`--des fredf`).
 
 ## Normalisation
 
@@ -243,7 +248,7 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
 | `--dn_anchor_lr` | 0 | learning rate of the anchor's cycle and linear map, a multiple of `--learning_rate` (0: fixed) |
 | `--dn_ncycle` | `none` | a second cycle, in the normalised window: `fit` (fitted with the anchor), `train` (a correction from zero) |
 | `--warmup` | 1 | the learning rate rises linearly from 0 over the first epoch (0: off) |
-| `--freq_loss` | 0 | weight `b` of the frequency loss (FreDF) in the forecast and auxiliary losses: `(1 - b) MSE + b mean \|F(e)\|`, `F` the orthonormal DFT of the error over the horizon ([Where the third version lags](#where-the-third-version-lags)) |
+| `--freq_loss` | 0.8 | weight `b` of the frequency loss (FreDF) in the forecast and auxiliary losses: `(1 - b) MSE + b mean \|F(e)\|`, `F` the orthonormal DFT of the error over the horizon; 0: the MSE ([Where the third version lags](#where-the-third-version-lags)) |
 | `--weight_decay` | 0 | AdamW's decoupled weight decay of the trained parameters (0: Adam) |
 | `--val_steps` | 50 | also validate every N training steps (0: after every epoch only); the patience stays in epochs |
 | `--dn_lead` | 0 | lead segments: the last `tau` values of a neighbour (the horizon steps it leads) in its key and value in the mixer |
@@ -262,9 +267,11 @@ These are the results of the first version of DLTNet (`--dn_backbone ci --dn_cyc
 `--warmup 0 --val_steps 0`): seed 2021, look-back 96, one CPU thread per run. The tables give the test MSE and MAE on
 the standardised scale. `python scripts/results_table.py --readme` rebuilds them from `results/results.tsv`. The GPU
 runs of the same version, all 13 datasets, are in `results_gpu.tsv` (`python scripts/results_table.py --file
-results_gpu.tsv`). The GPU runs of the third version (the defaults), all 52 settings, are in `results_gpu_v3.tsv`:
-[Where the third version lags](#where-the-third-version-lags) compares them with S-Mamba and TQNet, and [From the
-second to the third version](#from-the-second-to-the-third-version) has the tests on one CPU thread.
+results_gpu.tsv`). The GPU runs of the third version, all 52 settings, are in `results_gpu_v3.tsv`, and those of the
+defaults (the third version with the frequency loss, `--des fredf`) in `results_gpu_v3b.tsv`. [Against the latest
+models](#against-the-latest-models) compares the defaults with the latest published models, [Where the third version
+lags](#where-the-third-version-lags) the third version with S-Mamba and TQNet, and [From the second to the third
+version](#from-the-second-to-the-third-version) has the tests on one CPU thread.
 
 <!-- results -->
 Each cell gives MSE / MAE (device: cpu, --dn_backbone ci --dn_cycle 0 --dn_anchor none).
@@ -286,12 +293,78 @@ Each cell gives MSE / MAE (device: cpu, --dn_backbone ci --dn_cycle 0 --dn_ancho
 Not finished yet: ETTm1, ETTm2, Weather, ECL, Traffic, Solar, PEMS07.
 <!-- /results -->
 
+## Against the latest models
+
+`results_gpu_v3b.tsv` at the repository root holds two GPU runs of all 52 settings, seed 2021, look-back 96 (code
+f0fe48b): the third version (`--des v3`) and the defaults, the third version with the frequency loss (`--des fredf`;
+the test that made it the default closes [Where the third version lags](#where-the-third-version-lags)). The table
+gives the test MSE of the defaults averaged over the four horizons of every dataset (96 to 720 steps; PEMS 12 to 96),
+against the averages reported with the same look-back and horizons by TQNet and TimeFilter (ICML 2025), TimeMixer++
+(ICLR 2025), OLinear (NeurIPS 2025), GTR (ICLR 2026) and PhaseOT (a preprint of December 2026). The lowest value and
+the rank are taken over the 19 published models of those papers' tables (`python scripts/compare_latest.py --file
+results_gpu_v3b.tsv --des fredf`; `--all` shows every model, `--metric mae` the MAE):
+
+| Dataset | DLTNet | TQNet | TimeFilter | TimeMixer++ | OLinear | GTR | PhaseOT * | Lowest | Change | Rank |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| ETTh1 | 0.4319 | 0.441 | 0.420 | 0.419 | 0.424 | 0.439 | 0.4054 | 0.419 (TimeMixer++) | +3.1% | 6 of 20 |
+| ETTh2 | 0.3718 | 0.378 | 0.364 | 0.339 | 0.367 | 0.372 | 0.3401 | 0.339 (TimeMixer++) | +9.7% | 9 of 20 |
+| ETTm1 | 0.3667 | 0.377 | 0.377 | 0.369 | 0.374 | 0.367 | 0.3574 | 0.367 (GTR) | -0.1% | 1 of 20 |
+| ETTm2 | 0.2677 | 0.277 | 0.272 | 0.269 | 0.270 | 0.268 | 0.269 | 0.266 (CycleNet) | +0.6% | 2 of 20 |
+| Weather | 0.2531 | 0.242 | 0.239 | 0.226 | 0.237 | 0.239 | 0.2433 | 0.226 (TimeMixer++) | +12.0% | 14 of 20 |
+| Exchange | 0.4972 |  |  | 0.357 | 0.355 |  |  | 0.333 (Fredformer) | +49.3% | 11 of 11 |
+| ECL | 0.1670 | 0.164 | 0.158 | 0.165 | 0.159 | 0.166 | 0.1658 | 0.158 (TimeFilter) | +5.7% | 6 of 20 |
+| Traffic | 0.4597 | 0.445 | 0.407 | 0.416 | 0.451 | 0.470 | 0.4572 | 0.407 (TimeFilter) | +13.0% | 11 of 20 |
+| Solar | 0.2019 | 0.198 | 0.223 | 0.203 | 0.215 | 0.194 | 0.2271 | 0.194 (GTR) | +4.1% | 3 of 20 |
+| PEMS03 | 0.0974 | 0.097 |  | 0.165 | 0.095 | 0.087 |  | 0.087 (GTR) | +11.9% | 4 of 16 |
+| PEMS04 | 0.0876 | 0.091 |  | 0.136 | 0.091 | 0.087 |  | 0.087 (GTR) | +0.6% | 2 of 16 |
+| PEMS07 | 0.0894 | 0.075 |  | 0.152 | 0.077 | 0.076 |  | 0.075 (TQNet) | +19.2% | 7 of 16 |
+| PEMS08 | 0.1217 | 0.142 |  | 0.200 | 0.113 | 0.142 |  | 0.113 (OLinear) | +7.7% | 2 of 16 |
+
+\* Preprint (mean of three runs), not in the lowest value and the rank. Sources:
+[TQNet](https://arxiv.org/abs/2505.12917) (Table 2), [TimeFilter](https://arxiv.org/abs/2501.13041) (Tables 1 and 8),
+[OLinear](https://arxiv.org/abs/2505.08550) (Table 15, also for TimeMixer++, Fredformer, Leddam, CARD and FilterNet),
+[GTR](https://arxiv.org/abs/2602.10847) (Tables 1 and 2, also for RAFT, S-Mamba, CycleNet, SOFTS, TimeXer and the
+older models) and [PhaseOT](https://arxiv.org/abs/2612.26795) (Table 1, also for DTAF).
+
+- **Level with the best** on three datasets: ETTm1 (0.3667 against GTR's 0.367), ETTm2 (+0.6% against CycleNet) and
+  PEMS04 (+0.6% against GTR). These differences are below the spread of reruns.
+- **Close** on four: second on PEMS08 (OLinear's 0.113 is 7.7% lower; TQNet's and GTR's 0.142 are 17% higher), third
+  on Solar (+4.1% against GTR), sixth on ETTh1 (+3.1% against TimeMixer++), and on ETTh2 within 2.1% of every
+  published value but TimeMixer++'s 0.339, which lies 7% below the next one (TimeFilter's 0.364).
+- **Behind** on six: ECL (+5.7% against TimeFilter, +1.8% against TQNet), PEMS03 (+11.9% against GTR, +2.5% against
+  OLinear), Weather (+12.0% against TimeMixer++, +6.8% against OLinear), Traffic (+13.0% against TimeFilter, 11th of
+  20), PEMS07 (+19.2% against TQNet) and Exchange (+49.3%, last of 11).
+- **PEMS at 12 to 48 steps.** TimeFilter reports PEMS only at these horizons. Averaged over them, DLTNet scores 0.079,
+  0.078, 0.074 and 0.097 on PEMS03, PEMS04, PEMS07 and PEMS08, against TimeFilter's 0.084, 0.083, 0.071 and 0.083.
+- **MAE** (`--metric mae`): lowest on none; within 2% of the lowest on ETTh1 and PEMS04, within 5% on ETTm1, ETTm2 and
+  PEMS08, and 5% to 17% above it on the other eight. OLinear has the lowest MAE on eight datasets; it trains with
+  CARD's weighted L1 loss, which favours the MAE. On Traffic DLTNet ranks fifth on the MAE and eleventh on the MSE:
+  most of its errors are small, and a few are large.
+
+What the comparison can and cannot say:
+
+- **One configuration against searches per dataset.** The papers choose the learning rate, the width, the batch size or
+  the depth per dataset or per group of datasets: OLinear from three rates, three widths, four batch sizes and three
+  depths; TimeFilter gives a table of settings per dataset; GTR picks the rate from three; TQNet uses one rate for ETT
+  and one for the rest. DLTNet runs one configuration on every dataset.
+- **One seed.** Two GPU runs of the same defaults (`results_gpu_v3.tsv` and the `v3` rows of `results_gpu_v3b.tsv`)
+  differ by 2.0% per setting on the test split on average, and by 24% on Exchange at 720 steps. Differences of a few
+  percent on one dataset are not settled by one run.
+- **Copied numbers.** The other models' numbers come from the papers' tables; none was rerun here. Here the test split
+  holds every window, as in TQNet and CycleNet; code that drops the last incomplete test batch scores a few windows
+  fewer.
+- **Where the gaps come from.** The four causes of [Where the third version lags](#where-the-third-version-lags) still
+  hold: Weather's cycle, Traffic's 862 sensors (S-Mamba, SOFTS and TimeFilter mix all variables), PEMS07's
+  normalisation, and the level of long forecasts. Exchange shows the last most clearly: at 720 steps the anchor alone
+  scores 0.836 on the test split, OLinear 0.837 and the trained model 1.345, and the 41 validation windows of that
+  setting do not show it.
+
 ## Where the third version lags
 
-`results_gpu_v3.tsv` at the repository root holds the GPU runs of the third version (the defaults, code 1004d69): all
-52 settings, seed 2021, look-back 96. Below, the test MSE averaged over the four horizons, against S-Mamba (the same
-loaders, seed 2021, on an RTX 4090) and TQNet (ICML 2025), a recent state-of-the-art model reported with these
-settings (the averages of its Table 2, look-back 96):
+`results_gpu_v3.tsv` at the repository root holds the GPU runs of the third version (code 1004d69, the defaults until
+the frequency loss): all 52 settings, seed 2021, look-back 96. Below, the test MSE averaged over the four horizons,
+against S-Mamba (the same loaders, seed 2021, on an RTX 4090) and TQNet (ICML 2025), a recent state-of-the-art model
+reported with these settings (the averages of its Table 2, look-back 96):
 
 | Dataset | DLTNet v3 | S-Mamba | Change | TQNet (paper) | Change |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -379,9 +452,10 @@ What the literature offers:
   on ETT, 3e-3 elsewhere) and output dropout 0.5 on the small datasets; the method keeps one configuration.
 
 <!-- freq -->
-Tests of `--freq_loss 0.8` on one CPU thread, seed 2021. The validation MSE of the best checkpoint decides; the test
-MSE is shown for reference (development data). The defaults of ETTh1, ETTh2 and Exchange at 336 steps and of ETTm2 and
-Weather at 720 are new runs; the others are those of the tests above:
+Tests of `--freq_loss 0.8` against the third version (the defaults then, with the MSE) on one CPU thread, seed 2021.
+The validation MSE of the best checkpoint decides; the test MSE is shown for reference (development data). The
+defaults of ETTh1, ETTh2 and Exchange at 336 steps and of ETTm2 and Weather at 720 are new runs; the others are those
+of the tests above:
 
 | Setting | Anchor | Defaults | `--freq_loss 0.8` | Change | Test: defaults | Test: `--freq_loss 0.8` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -406,7 +480,7 @@ Weather at 720 are new runs; the others are those of the tests above:
 - **Validation.** The validation MSE fell on 11 of the 15 settings, by 0.04% to 2.64%, and rose on 4. The mean change
   is +0.16% because of Exchange at 720 steps (+10.73%): with 41 validation windows, the checks of the defaults range
   from 1.11 to 1.57. Without that setting the mean is -0.59%. A step is kept for its mean validation change, so
-  `--freq_loss` stays off for now.
+  `--freq_loss` stayed off until the GPU test below.
 - **Test** (development data). The test MSE fell on 11 of the 15 settings and by 2.2% on average: on Exchange by 2.7%
   to 18.1% (1.301 against 1.588 at 720 steps), on Weather by 4.0% at 96 steps (0.161 against 0.167; MAE 0.214 against
   0.223) and by 1.3% at 720. It rose on ETTm1 and ETTm2 at 96 steps (+0.8%, +1.7%), on ETTh1 at 720 (+2.4%) and on
@@ -425,6 +499,29 @@ ARGS="$R --des v3" bash scripts/train_all.sh                       # the default
 ARGS="$R --des fredf --freq_loss 0.8" bash scripts/train_all.sh    # FreDF
 python scripts/compare_runs.py --file results/results_gpu_v3b.tsv --base v3 --new fredf
 ```
+
+**On the GPU** (`results_gpu_v3b.tsv`: both labels in one batch, code f0fe48b). The mean change of the settings of
+every dataset, as `python scripts/compare_runs.py --file results_gpu_v3b.tsv --base v3 --new fredf` prints them:
+
+| Dataset | Validation | Test | Dataset | Validation | Test |
+| --- | ---: | ---: | --- | ---: | ---: |
+| ETTh1 | +0.19% | +0.21% | Traffic | -0.38% | -0.62% |
+| ETTh2 | -0.35% | -0.81% | Solar | -0.56% | -2.75% |
+| ETTm1 | -0.12% | -0.49% | PEMS03 | +1.19% | -0.15% |
+| ETTm2 | -0.40% | -1.14% | PEMS04 | -1.02% | -1.31% |
+| Weather | -0.94% | -3.52% | PEMS07 | -2.51% | -0.20% |
+| Exchange | +5.70% | -1.33% | PEMS08 | -1.15% | -1.99% |
+| ECL | -2.57% | +1.44% | All 52 settings | -0.23% | -0.97% |
+
+- **Validation.** The mean change over the 52 settings is -0.23% (lower on 36, median -0.43%), and -0.79% without
+  Exchange at 720 steps, where the validation MSE rose by 28.7% (1.248 against 0.970, on 41 windows). By the rule,
+  `--freq_loss 0.8` is the default since. The mean of the raw validation MSE rises instead (0.3294 against 0.3258),
+  all of it from Exchange at 720 steps: the rule weighs every setting the same.
+- **Test** (development data). The test MSE fell on 37 settings and by 0.97% on average, most on Weather and Solar; it
+  rose on ECL (+7.9% at 720 steps) and ETTh1. A rerun of the same defaults (`results_gpu_v3.tsv` against the `v3`
+  rows) changes it by -0.46% on average (0.00% without Exchange at 720 steps) and lowers it on 27 settings: the
+  frequency loss moves the test MSE a little further than a rerun does, and more consistently.
+- **Time.** 3.97 hours of training for the 52 settings, against 3.60 with the MSE.
 
 The 52 settings of `results_gpu_v3.tsv` took 3.9 hours of training. `--weight_decay` (PRReg's regulariser) was not
 tested: AdamW shrinks a weight by `lr x wd` per step (3e-4 at `wd = 0.1`), and on ETTh and Exchange the validation
@@ -617,9 +714,8 @@ With the repository root on the Python path:
 ```python
 from types import SimpleNamespace
 
-import torch.nn.functional as F
-
 from src.model.DLTNet import Model
+from src.utils.losses import forecast_loss
 
 configs = SimpleNamespace(
     seq_len=96, pred_len=96, enc_in=7,          # look-back, horizon, variables
@@ -627,14 +723,14 @@ configs = SimpleNamespace(
     use_norm=1, dn_anchor="probe",              # RevIN; start from the closed-form anchor
     dn_backbone="mixer", dn_blocks=2, dn_heads=4, dn_ff=0,
     dn_cycle=1, cycle_len=24,                   # the cycle and its length in steps (a day of hourly data)
-    dn_transfer="basis", dn_parts="both", dn_dynamic=1, dn_aux=0.5, dn_train="joint",
+    dn_transfer="basis", dn_parts="both", dn_dynamic=1, dn_aux=0.5, dn_train="joint", freq_loss=0.8,   # FreDF's loss
     dlt_k=8, dlt_L=48, dlt_dyn_dim=16, dlt_ccf_len=8000, dlt_neighbours="ccf", seed=2021)
 model = Model(configs)
 model.prepare(train_values)                    # [steps, variables], the scaled training split: the anchor and the neighbours
 for p in model.anchor_parameters():            # the anchor stays fixed (--dn_anchor_lr 0)
     p.requires_grad_(False)
 y = model(x, None, None, None, start=start)    # x [batch, seq_len, variables] -> [batch, pred_len, variables]
-loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: + dn_aux x MSE of the base forecast
+loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_aux x the same loss of the base forecast
 ```
 
 - **Training split.** `prepare` fits the anchor on `train_values` and assumes that its first row is step 0 of the
@@ -660,6 +756,7 @@ loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: +
 | `scripts/results_table.py` | the tables of `results/results.tsv` (`--readme`: into this file; `--file`, `--device`: other runs) |
 | `scripts/compare_runs.py` | two labels of a result file, setting by setting: the validation MSE first, then the test MSE |
 | `scripts/band_change.py` | the change of the MSE that a run's corrections make, over the frequency bins of the horizon |
+| `scripts/compare_latest.py` | the test results against those reported for the latest models (look-back 96) |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
 | `src/layers/DLTNet_anchor.py` | the anchor: the cycle and the linear map in closed form |
 | `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |
@@ -668,10 +765,11 @@ loss = F.mse_loss(y, target) + model.extra_loss(x, y, target)   # in training: +
 | `src/layers/DLT_layers.py` | the neighbour selection (`select_neighbours`) |
 | `src/data_provider/data_loader.py` | datasets, splits, scaling and windows |
 | `src/exp/exp_forecast.py` | training (joint or two-stage), validation and test |
-| `src/utils/losses.py` | the lag-aligned residual loss and the forecast loss (MSE, or FreDF's with `--freq_loss`) |
+| `src/utils/losses.py` | the lag-aligned residual loss and the forecast loss (FreDF's; the MSE with `--freq_loss 0`) |
 | `src/configs/` | the options of `run.py` |
 | `results/results.tsv` | one row per run |
 | `results_gpu.tsv`, `results_gpu_v3.tsv` | the GPU runs of the first and the third version |
+| `results_gpu_v3b.tsv` | GPU runs of the third version again (`v3`) and of the defaults (`fredf`) |
 
 ## Notes
 

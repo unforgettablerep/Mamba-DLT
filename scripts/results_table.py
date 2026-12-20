@@ -7,11 +7,13 @@
     python scripts/results_table.py --file results/results_gpu.tsv --device cuda
     python scripts/results_table.py --backbone ci --cycle 0          only the first version of DLTNet
     python scripts/results_table.py --file results/results_gpu_v3.tsv --anchor probe     only the third version
+    python scripts/results_table.py --file results_gpu_v3b.tsv --des fredf         one label of a file
 
 Reads the result rows; for a setting run more than once, the last row counts. Results of different devices are not
-mixed, nor those of different configurations (--dn_backbone, --dn_cycle, --dn_anchor, --dn_ncycle; rows without them
-come from the first version: ci, no cycle, no anchor, and rows without --dn_anchor from the second): a file with more
-than one needs --device, --backbone, --cycle, --anchor or --ncycle. Writes README.md only with --readme.
+mixed, nor those of different configurations (--dn_backbone, --dn_cycle, --dn_anchor, --dn_ncycle, --freq_loss; rows
+without them come from the first version: ci, no cycle, no anchor, the MSE, and rows without --dn_anchor from the
+second): a file with more than one needs --device, --backbone, --cycle, --anchor, --ncycle or --freq_loss. Writes
+README.md only with --readme.
 """
 import argparse
 import csv
@@ -26,13 +28,15 @@ from src.data_provider.data_loader import DATASETS, LONG, SHORT
 
 
 def configuration(row):
-    """(backbone, cycle, anchor, ncycle) of a result row; rows of the first version have none of them: ("ci", "0", "none",
-    "none"), rows of the second version no anchor, and earlier rows of the third no ncycle"""
+    """(backbone, cycle, anchor, ncycle, freq_loss) of a result row; rows of the first version have none of them: ("ci",
+    "0", "none", "none", "0"), rows of the second version no anchor, and earlier rows of the third no ncycle and no
+    frequency loss"""
     args = json.loads(row.get("args") or "{}")
-    return args.get("dn_backbone", "ci"), str(args.get("dn_cycle", 0)), args.get("dn_anchor", "none"), args.get("dn_ncycle", "none")
+    return (args.get("dn_backbone", "ci"), str(args.get("dn_cycle", 0)), args.get("dn_anchor", "none"), args.get("dn_ncycle", "none"),
+            "{:g}".format(float(args.get("freq_loss", 0))))
 
 
-def load(path, seed, dn_train, des, device, backbone="", cycle="", anchor="", ncycle=""):
+def load(path, seed, dn_train, des, device, backbone="", cycle="", anchor="", ncycle="", freq=""):
     """{(dataset, pred_len): (mse, mae)} of the matching rows, the last one per setting, and the devices and
     configurations of those rows"""
     out, devices, configs = {}, set(), set()
@@ -40,7 +44,8 @@ def load(path, seed, dn_train, des, device, backbone="", cycle="", anchor="", nc
         for row in csv.DictReader(f, delimiter="\t"):
             config = configuration(row)
             if row["seed"] == str(seed) and row["dn_train"] == dn_train and row["des"] == des and device in ("", row["device"]) \
-                    and backbone in ("", config[0]) and cycle in ("", config[1]) and anchor in ("", config[2]) and ncycle in ("", config[3]):
+                    and backbone in ("", config[0]) and cycle in ("", config[1]) and anchor in ("", config[2]) and ncycle in ("", config[3]) \
+                    and freq in ("", config[4]):
                 out[(row["dataset"], int(row["pred_len"]))] = (float(row["mse"]), float(row["mae"]))
                 devices.add(row["device"])
                 configs.add(config)
@@ -60,9 +65,10 @@ def table(results, horizons):
 
 
 def describe(config):
-    """the options of a configuration (--dn_ncycle only when it is on)"""
+    """the options of a configuration (--dn_ncycle and --freq_loss only when they are on)"""
     text = "--dn_backbone {} --dn_cycle {} --dn_anchor {}".format(*config[:3])
-    return text + (" --dn_ncycle {}".format(config[3]) if config[3] != "none" else "")
+    text += " --dn_ncycle {}".format(config[3]) if config[3] != "none" else ""
+    return text + (" --freq_loss {}".format(config[4]) if config[4] != "0" else "")
 
 
 def main():
@@ -76,13 +82,15 @@ def main():
     parser.add_argument("--cycle", default="", help="only the runs with this --dn_cycle (0, 1)")
     parser.add_argument("--anchor", default="", help="only the runs with this --dn_anchor (probe, none)")
     parser.add_argument("--ncycle", default="", help="only the runs with this --dn_ncycle (none, train, fit)")
+    parser.add_argument("--freq_loss", default="", help="only the runs with this --freq_loss (0: the MSE, 0.8)")
     parser.add_argument("--readme", action="store_true", help="write the tables into README.md")
     args = parser.parse_args()
-    results, devices, configs = load(args.file, args.seed, args.dn_train, args.des, args.device, args.backbone, args.cycle, args.anchor, args.ncycle)
+    results, devices, configs = load(args.file, args.seed, args.dn_train, args.des, args.device, args.backbone, args.cycle, args.anchor, args.ncycle,
+                                     "" if args.freq_loss == "" else "{:g}".format(float(args.freq_loss)))
     if len(devices) > 1:
         sys.exit("{} holds runs on {}: choose one device with --device".format(args.file, " and ".join(sorted(devices))))
     if len(configs) > 1:
-        sys.exit("{} holds runs of {}: choose one with --backbone, --cycle, --anchor and --ncycle".format(
+        sys.exit("{} holds runs of {}: choose one with --backbone, --cycle, --anchor, --ncycle and --freq_loss".format(
             args.file, " and ".join(describe(c) for c in sorted(configs))))
     about = ["device: {}".format(min(devices))] if devices else []
     about += [describe(min(configs))] if configs else []
