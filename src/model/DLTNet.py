@@ -206,8 +206,9 @@ class Model(nn.Module):
         if self.anchor == "probe":
             W = self.cycles.W if self.cycles is not None else 1
             fit_ncycle = self.ncycle == "fit" and self.ncycles is not None
-            a = probe(values, getattr(train_data, "offset", 0), self.seq_len, self.pred_len, W, self.use_norm,
-                      ncycle=self.ncycles.W if fit_ncycle else 0, day=self.day)
+            steps = getattr(train_data, "steps", getattr(train_data, "offset", 0))     # the phase of every row (Windows)
+            a = probe(values, steps, self.seq_len, self.pred_len, W, self.use_norm, ncycle=self.ncycles.W if fit_ncycle else 0,
+                      day=self.day)
             if self.cycles is not None:
                 self.cycles.q.copy_(torch.as_tensor(a["cycle"]))
             if a["ncycle"] is not None:

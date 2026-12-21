@@ -52,7 +52,7 @@ def check(dataset, data_dir):
         at = lag == tau
         if at.any():
             peak[at] = torch.gather(abs_ccf(x, tau), 1, idx)[at]
-    _, b = shrunk_cycle(train, tr.offset, args.cycle_len, args.day_len)
+    _, b = shrunk_cycle(train, tr.steps, args.cycle_len, args.day_len)
     b = np.full(C, np.nan) if b is None else b
     row = {"dataset": dataset, "variables": C, "minutes": MINUTES[dataset], "k": k, "pairs": int(lag.numel()),
            "nonzero": float((lag > 0).double().mean()), "lag_minutes": float(lag.double().mean()) * MINUTES[dataset],

@@ -24,10 +24,16 @@ import numpy as np
 MAX_ROWS = 2_000_000           # training windows x variables of the regression; more are subsampled by a stride
 
 
+def row_steps(offset, n):
+    """the steps of the first n rows of a series in the whole series: offset + their row numbers, offset the row of its
+    first step, or the steps themselves where offset is an array of them (--clock_phase: from the time stamps)"""
+    return np.asarray(offset)[:n] if np.ndim(offset) else offset + np.arange(n)
+
+
 def cycle_means(values, offset, W, rows=None):
-    """the mean of every variable at every phase (offset + row) mod W: [C, W]; zeros where a phase has no row (rows: a
-    mask of the rows to average, all by default)"""
-    phase = (offset + np.arange(len(values))) % W
+    """the mean of every variable at every phase (its step, row_steps) mod W: [C, W]; zeros where a phase has no row (rows:
+    a mask of the rows to average, all by default)"""
+    phase = row_steps(offset, len(values)) % W
     if rows is not None:
         phase = np.where(rows, phase, -1)
     out = np.zeros((values.shape[1], W))
@@ -48,7 +54,7 @@ def shrunk_cycle(values, offset, W, D):
     if D < 1 or W <= D or W % D:
         return cycle_means(values, offset, W), None
     days = np.arange(W) % D
-    week = (offset + np.arange(len(values))) // W
+    week = row_steps(offset, len(values)) // W
 
     def deviation(rows=None):
         return cycle_means(values, offset, W, rows) - cycle_means(values, offset, D, rows)[:, days]
@@ -62,20 +68,21 @@ def residual(values, offset, cycle):
     """the series with the cycle taken out (cycle None: unchanged)"""
     if cycle is None:
         return values
-    return values - cycle[:, (offset + np.arange(len(values))) % cycle.shape[1]].T
+    return values - cycle[:, row_steps(offset, len(values)) % cycle.shape[1]].T
 
 
 def windows(series, offset, T, H, stride, W, size=64):
-    """(x [n, T], y [n, H], variable [n], phase [n]) of the windows of a series [rows, C] whose first row lies at offset,
-    every stride-th window, all variables; the phase of a window: (offset + its first step) mod W"""
+    """(x [n, T], y [n, H], variable [n], phase [n]) of the windows of a series [rows, C] whose first row lies at offset (or
+    whose rows lie at the steps offset), every stride-th window, all variables; the phase of a window: its first step mod W"""
     if len(series) < T + H:
         return
     C = series.shape[1]
+    steps = row_steps(offset, len(series))
     sw = np.lib.stride_tricks.sliding_window_view(series, T + H, axis=0)[::stride]      # [N, C, T + H]
     for i in range(0, len(sw), size):
         blk = sw[i:i + size]
         flat = blk.reshape(-1, T + H)
-        start = (offset + (i + np.arange(len(blk))) * stride) % W
+        start = steps[(i + np.arange(len(blk))) * stride] % W
         yield flat[:, :T], flat[:, T:], np.tile(np.arange(C), len(blk)), np.repeat(start, C)
 
 
@@ -162,9 +169,9 @@ def mse(series, T, H, norm, weights, stride=1, ncycle=None, offset=0):
 def probe(train, offset, T, H, W, norm=True, ncycle=0, rounds=2, day=0):
     """the anchor {"cycle": [C, W] or None, "share": [C] or None, "ncycle": [C, ncycle] or None, "weight": [H, T], "bias":
     [H], "train_mse": float} of the standardised training series [rows, C] (offset: the row of its first step in the
-    whole series), with the window normalisation or without: the cycle of W steps (none for W = 1) shrunk toward that of
-    a day of day steps (shrunk_cycle; day 0: plain phase means), and with ncycle > 1 the cycle of ncycle steps of the
-    normalised window, fitted in rounds"""
+    whole series, or the steps of its rows, row_steps), with the window normalisation or without: the cycle of W steps
+    (none for W = 1) shrunk toward that of a day of day steps (shrunk_cycle; day 0: plain phase means), and with
+    ncycle > 1 the cycle of ncycle steps of the normalised window, fitted in rounds"""
     train = np.asarray(train, dtype=np.float64)
     cycle, share = shrunk_cycle(train, offset, W, day) if W > 1 else (None, None)
     r = residual(train, offset, cycle)

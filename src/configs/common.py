@@ -16,6 +16,12 @@ def add_common_args(parser):
     g.add_argument("--cycle_len", type=int, default=0,
                    help="0: the cycle of --cycle_week; N > 0: N steps, only to rebuild runs made before (they ran with a day of steps, "
                         "ECL and Traffic with 168, Exchange with none: 1)")
+    g.add_argument("--fill_sentinel", type=int, default=0,
+                   help="1: the values -9999 (81 in the training split of Weather, none in any other file) are missing values, filled "
+                        "from earlier rows after the standardisation, which keeps the benchmark's statistics; 0: kept as values")
+    g.add_argument("--clock_phase", type=int, default=0,
+                   help="1: the phase of a row in the cycle comes from its time stamp (Weather lacks 9 stamps and repeats 1: its row "
+                        "numbers run 8 steps behind the clock from 29 May 2020 on); 0: from its row number. The same on the other files")
 
     g = parser.add_argument_group("base forecaster")
     g.add_argument("--d_model", type=int, default=256, help="width of the hidden layers of the base MLP and of the mixer tokens")

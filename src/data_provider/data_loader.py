@@ -42,6 +42,8 @@ DATASETS = {
 }
 
 
+SENTINEL = -9999.0             # the missing-value code of the Weather file (--fill_sentinel); no other benchmark file holds it
+
 # minutes between two steps of every dataset (a property of its file)
 MINUTES = {"ETTh1": 60, "ETTh2": 60, "ETTm1": 15, "ETTm2": 15, "Weather": 10, "ECL": 60, "Traffic": 60, "Exchange": 1440,
            "Solar": 10, "PEMS03": 5, "PEMS04": 5, "PEMS07": 5, "PEMS08": 5}
@@ -90,6 +92,15 @@ def read_marks(path):
     return np.stack([np.asarray(m, dtype=np.float64) for m in marks], axis=1).astype(np.float32)
 
 
+def read_steps(path, dataset, rows):
+    """the step of each of the rows since the first, from its time stamp (--clock_phase): its row number, but in a file
+    whose stamps miss or repeat some (Weather lacks 9 and repeats 1); the row numbers in a file without time stamps"""
+    if not path.endswith(".csv"):
+        return np.arange(rows)
+    d = pd.to_datetime(pd.read_csv(path, usecols=[0]).iloc[:, 0])
+    return np.round((d - d.iloc[0]) / pd.Timedelta(minutes=MINUTES[dataset])).astype(np.int64).values
+
+
 def split_spans(rule, n, seq_len):
     """[(first row, end row)] of the training, validation and test splits"""
     if rule in ("ETT_hour", "ETT_minute"):
@@ -105,7 +116,7 @@ def split_spans(rule, n, seq_len):
     return [(0, ends[0]), (ends[0] - seq_len, ends[1]), (ends[1] - seq_len, ends[2])]
 
 
-def fill_missing(values, train_end):
+def fill_missing(values, train_end, what="missing values"):
     """Missing values (NaN; the benchmark files have none) from earlier rows only: the last observation before them, and
     before the first observation of a variable its mean over the training rows"""
     missing = np.isnan(values)
@@ -118,32 +129,36 @@ def fill_missing(values, train_end):
             warnings.simplefilter("ignore", RuntimeWarning)
             mean = np.nan_to_num(np.nanmean(values[:train_end], axis=0), nan=0.0)
         filled = np.where(lead, mean[None, :], filled)
-    print("WARNING: {} missing values filled from earlier rows".format(int(missing.sum())))
+    print("WARNING: {} {} filled from earlier rows".format(int(missing.sum()), what))
     return filled
 
 
 class Windows(Dataset):
     """The forecast windows of one split: x the seq_len steps before a forecast, y its pred_len steps ([steps, variables]),
-    m the time marks of the seq_len steps ([steps, marks]; no columns without time stamps), s the row of the first step
-    of x in the whole series (its phase in the cycle of the dataset)."""
+    m the time marks of the seq_len steps ([steps, marks]; no columns without time stamps), s the step of the first step
+    of x in the whole series, its phase in the cycle of the dataset: its row (offset + i), or with --clock_phase the
+    steps since the first time stamp (steps)."""
 
-    def __init__(self, values, seq_len, pred_len, marks=None, offset=0):
+    def __init__(self, values, seq_len, pred_len, marks=None, offset=0, steps=None):
         self.values = values                                   # float64 [rows, variables], standardised
         self.data = torch.from_numpy(values.astype(np.float32))
         self.marks = torch.from_numpy(marks if marks is not None else np.zeros((len(values), 0), dtype=np.float32))
         self.seq_len, self.pred_len, self.offset = seq_len, pred_len, offset
+        self.steps = np.asarray(steps) if steps is not None else offset + np.arange(len(values))
 
     def __len__(self):
         return max(0, len(self.values) - self.seq_len - self.pred_len + 1)
 
     def __getitem__(self, i):
         j = i + self.seq_len
-        return self.data[i:j], self.data[j:j + self.pred_len], self.marks[i:j], self.offset + i
+        return self.data[i:j], self.data[j:j + self.pred_len], self.marks[i:j], int(self.steps[i])
 
 
 def load_splits(args):
     """{split: Windows} of args.dataset (with --n_vars N > 0, its first N variables); sets args.enc_in, the number of
-    variables, args.cycle_len, the steps of the cycle, and args.day_len, those of a day"""
+    variables, args.cycle_len, the steps of the cycle, and args.day_len, those of a day. With --fill_sentinel the values
+    -9999 are missing values, filled after the standardisation, whose statistics stay those of the benchmark; with
+    --clock_phase the phase of a row in the cycle comes from its time stamp."""
     path = data_file(args.dataset, args.data_dir)
     _, rule, shape, _ = DATASETS[args.dataset]
     values = read_values(path)
@@ -155,11 +170,15 @@ def load_splits(args):
     spans = split_spans(rule, len(values), args.seq_len)
     values = fill_missing(values, spans[0][1])
     scaled = StandardScaler().fit(values[:spans[0][1]]).transform(values)
+    sentinel = values == SENTINEL
+    if getattr(args, "fill_sentinel", 0) and sentinel.any():           # the statistics above keep them: the benchmark's scale
+        scaled = fill_missing(np.where(sentinel, np.nan, scaled), spans[0][1], "values -9999")
+    steps = read_steps(path, args.dataset, len(values)) if getattr(args, "clock_phase", 0) else np.arange(len(values))
     args.enc_in = values.shape[1]
     week = bool(getattr(args, "cycle_week", 1))
     args.cycle_len = getattr(args, "cycle_len", 0) or cycle_steps(args.dataset, week)   # --cycle_len rebuilds a run made before
     args.day_len = day_steps(args.dataset)
-    splits = {name: Windows(scaled[a:b], args.seq_len, args.pred_len, marks[a:b], a) for name, (a, b) in zip(SPLITS, spans)}
+    splits = {name: Windows(scaled[a:b], args.seq_len, args.pred_len, marks[a:b], a, steps[a:b]) for name, (a, b) in zip(SPLITS, spans)}
     print("{}: {} variables, {} time marks; windows: {}".format(args.dataset, args.enc_in, marks.shape[1],
                                                                 ", ".join("{} {}".format(s, len(d)) for s, d in splits.items())))
     return splits

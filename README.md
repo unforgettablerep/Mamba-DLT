@@ -10,8 +10,10 @@ linear map of the window. On top of it, three learned corrections add what that 
 
 The corrections start at zero, so training starts from the closed-form forecaster, and at long lead times they are
 shrunk toward it, the more the fewer horizons the training split holds. A Mamba-2 temporal path is optional
-(`--dn_backbone mamba`). This repository holds the model and its full training pipeline on the standard benchmarks:
-ETT, Weather, ECL, Traffic, Exchange, Solar and PEMS.
+(`--dn_backbone mamba`): the defaults leave it out, and none of the GPU runs uses it. The repository's name comes from the
+project DLTNet started from, a Mamba model with the lead-lag transfer; DLTNet does not need Mamba. This repository holds
+the model and its full training pipeline on the standard benchmarks: ETT, Weather, ECL, Traffic, Exchange, Solar and
+PEMS.
 
 ## Quick start
 
@@ -233,13 +235,78 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
   take their look-back from the split before; on PEMS they lie inside each split. Every window is used: training
   drops only the last incomplete batch.
 - **Scaling.** Values are standardised per variable with the statistics of the training split. MSE and MAE are reported
-  on that scale.
+  on that scale. On Weather those statistics include 81 values -9999 ([The Weather file](#the-weather-file)).
 - **PEMS.** The PEMS files give traffic flow, feature 0 of the `.npz` files.
-- **Phase.** Every window carries the row of its first step in the whole series; its remainder modulo `W` is the phase
-  of the window in the cycle.
+- **Phase.** Every window carries the step of its first row in the whole series: its row number, or with
+  `--clock_phase 1` the steps since the first time stamp, which differ from the row numbers on Weather only. Its
+  remainder modulo `W` is the phase of the window in the cycle.
 - **Time marks.** The files with time stamps (ETT, Weather, ECL, Traffic, Exchange) also give the time marks of the
   iTransformer and S-Mamba code (hour of day, day of week, day of month, day of year, in [-0.5, 0.5]). The mixer uses
   them only with `--dn_marks 1`.
+
+## The Weather file
+
+The Weather file of the benchmarks (`weather/weather.csv`, from the Time-Series-Library's copy on Hugging Face, as
+`scripts/download_data.sh` fetches it) has three defects, all in the training split (`python scripts/data_check.py`,
+which finds none in the other files):
+
+| Defect | Rows | Effect |
+| --- | --- | --- |
+| 81 values -9999, a code for a missing value: 50 of OT (20 Feb to 8 Aug 2020), 30 of max. PAR (30 Apr to 27 Jul) and 1 of wv (20 Feb) | 80 training rows; none in validation or test | they enter the training statistics that standardise every split: the standard deviation of OT is 383.96 instead of 18.18, that of wv 52.10 instead of 1.67 |
+| a repeated time stamp, 12 May 2020 06:00 (rows 19043 and 19044, the same values) | training | from there on, the row numbers run one step ahead of the clock |
+| 9 missing time stamps, 29 May 2020 09:40 to 11:00 | training | from row 21514 on, the row numbers run 8 steps (80 minutes) behind the clock: in 42% of the training rows and in all of validation and test |
+
+What they do:
+
+- **The scale of the errors.** Every model on this benchmark standardises with these statistics and reports its errors
+  on that scale. There an error of OT weighs 1/446 of its weight on the scale without the -9999 (the ratio of the
+  variances), an error of wv 1/977: OT, the target of the univariate task, and the wind speed barely count in the
+  multivariate MSE. The test split holds no -9999, so this is the same for every published result, and the rules below
+  keep it.
+- **The training data.** On that scale a -9999 lies 27 standard deviations below the mean of OT (192 for wv, 16 for max.
+  PAR). 8.2% of the training windows hold one at 96 steps, 27.0% at 720 steps (most of them in the horizon), and the
+  losses follow it: the anchor's least-squares fit, which weights every window by its variance, and the training loss of
+  the corrections.
+- **The phase.** The cycle reads the phase of a row from its row number. From 29 May on that phase is 80 minutes behind
+  the clock, so the training cycle mixes two phases of the day (52% of its rows on the clock, 42% eight steps behind),
+  and validation and test read it eight steps behind.
+
+Two rules handle them. Both are off by default, so that every result in this file is that of the file as it is:
+
+- `--fill_sentinel 1`: the values -9999 are missing values. The standardisation keeps the benchmark's statistics, -9999
+  included, so that the errors stay on the scale of the published results; the -9999 are then replaced by the last value
+  before them. Only training windows change: validation and test hold none.
+- `--clock_phase 1`: the phase of a row comes from its time stamp.
+
+They are rules for every file, not switches per dataset: on the other twelve files they change nothing (ETTh1 at 96
+steps, one epoch on the CPU: test MSE 0.37467408 with them and without). They change the training data of DLTNet, not
+the test windows or the scale of the errors; a paper that adopts them has to say so, since the published baselines
+trained on the file as it is.
+
+The anchor alone, by its validation MSE (no training; `python scripts/cycle_check.py --dataset Weather --pred_len 96 192
+336 720 --fill_sentinel 1 --clock_phase 1`, and the same without the options):
+
+| Horizon | As is (`v4`) | `--fill_sentinel 1` | Change | Both rules | Change | Change of `--clock_phase 1` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 96 | 0.4374 | 0.4288 | -1.96% | 0.4251 | -2.80% | -0.86% |
+| 192 | 0.5135 | 0.5062 | -1.42% | 0.5028 | -2.09% | -0.68% |
+| 336 | 0.6031 | 0.5931 | -1.66% | 0.5899 | -2.19% | -0.54% |
+| 720 | 0.7300 | 0.7184 | -1.58% | 0.7154 | -1.99% | -0.41% |
+
+<!-- weather-cpu -->
+
+On a GPU, the four settings of Weather with each rule, then the validation change against the defaults:
+
+```bash
+R="--device cuda --result_file results/results_gpu_v4.tsv"
+ARGS="$R --des sentinel --fill_sentinel 1" bash scripts/train.sh Weather
+ARGS="$R --des clock --fill_sentinel 1 --clock_phase 1" bash scripts/train.sh Weather
+python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new sentinel
+python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base sentinel --new clock
+```
+
+A rule is kept if it lowers the mean of the relative changes of the validation MSE over the four settings (on the other
+48 it changes nothing). A kept rule becomes a default, and its rows replace the Weather rows of `v4`.
 
 ## Options
 
@@ -254,6 +321,8 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
 | `--threads` | 0 | CPU threads of PyTorch (0: its default) |
 | `--test_batch_size` | 0 | test batch size (0: `--batch_size`) |
 | `--n_vars` | 0 | N > 0: only the first N variables of the dataset (the cost by the number of variables of `scripts/efficiency.py`) |
+| `--fill_sentinel` | 0 | 1: the values -9999 are missing, filled from the last value before them after the standardisation, whose statistics stay the benchmark's ([The Weather file](#the-weather-file); only Weather has them) |
+| `--clock_phase` | 0 | 1: the phase of a row in the cycle comes from its time stamp, not its row number (they differ on Weather only) |
 | `--result_file` | `./results/results.tsv` | the TSV that gets one row per run |
 | `--des` | | free label of the run (result row and checkpoint name) |
 | `--dn_transfer` | `basis` | kernels: `basis` (lag kernels), `shift` (one tap at the CCF peak lag), `lag0` (lag 0 only), `none` (the base alone) |
@@ -1207,6 +1276,7 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `scripts/shrink_check.py` | the weights of `--dn_shrink` on finished runs, for several `kappa`, without training again |
 | `scripts/cycle_check.py` | the anchor alone under the day, the week and the shrunk week of a dataset, on the validation split |
 | `scripts/neighbour_check.py` | the neighbours, peak lags and weekly shares of every dataset, before training |
+| `scripts/data_check.py` | the defects of the data files: repeated and missing time stamps, NaN, the values -9999 and their effect |
 | `scripts/attention_check.py` | the attention of the mixer on every lag bucket on finished runs, without training again |
 | `scripts/experiments.py` | the experiments of the paper (ablation, sensitivity, robustness, efficiency, analysis, seeds) on a pool of GPUs |
 | `scripts/experiment_tables.py` | the tables of those experiments, the efficiency beside the baselines of the paperlib framework |
