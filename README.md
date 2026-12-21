@@ -301,9 +301,14 @@ One epoch of training at 96 steps on the CPU (seed 2021, two threads, no checks 
 | As is | 0.4374 | 0.4210 | 0.1895 |
 | Both rules | 0.4251 | 0.3907 | 0.1627 |
 
-The full GPU run of `v4` at 96 steps ended at a validation MSE of 0.3905 (test 0.1635).
+Trained to the end on the CPU, the defaults otherwise (checks every 50 steps, early stopping; 7 epochs each):
 
-<!-- weather-cpu -->
+| Run | Validation MSE of the anchor | Best validation MSE | Change | Test MSE | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| As is | 0.4374 | 0.3891 | | 0.1637 | |
+| Both rules | 0.4251 | 0.3758 | -3.43% | 0.1527 | -6.71% |
+
+The full GPU run of `v4` at 96 steps ended at a validation MSE of 0.3905 (test 0.1635), next to the CPU run as is.
 
 On a GPU, the four settings of Weather with each rule, then the validation change against the defaults:
 
@@ -316,7 +321,10 @@ python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base sentinel
 ```
 
 A rule is kept if it lowers the mean of the relative changes of the validation MSE over the four settings (on the other
-48 it changes nothing). A kept rule becomes a default, and its rows replace the Weather rows of `v4`.
+48 it changes nothing). A kept rule becomes a default, and its rows replace the Weather rows of `v4`. Nothing else has
+to run again: the results of the other twelve datasets stay as they are, and of the experiments of the paper only the
+jobs on Weather do (52 of the ablation, 17 of the sensitivity, 16 of the seeds, one each of the robustness and the
+efficiency, and the analysis). Until the decision, run those experiments on the other datasets (`--datasets`).
 
 ## Options
 
@@ -891,8 +899,8 @@ python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new global
   test split it lowers Traffic, ECL, Solar and Exchange by 1.1% to 2.0% and raises Weather by 1.5% and PEMS03 by 3.0%.
 - **The corrections.** The trained model lowers the validation MSE of its anchor by 7.7% over the 52 settings (on 49 of
   them): most on Solar (17.8%) and PEMS07 (16.8%), least on ETTh1 (1.3%) and ETTh2 (0.1%).
-- **Cost.** The 52 settings of `v4` took 2.5 hours of training on one GPU, validation included; `day` and `global` took
-  3.0 and 2.9 hours.
+- **Cost.** The 52 settings of `v4` took 2.5 hours of training on one RTX 4090, validation included; `day` and `global`
+  took 3.0 and 2.9 hours.
 
 `kappa` stays at 15: `scripts/shrink_check.py` was not part of the uploaded runs.
 
@@ -1031,7 +1039,8 @@ perturbation and its level, not by the label, so every label is scored on the sa
   first 5 test batches left out, as the framework does), the peak GPU memory in training and in inference, and the test
   MSE. The framework's records of Autoformer, DLinear, Flowformer, Informer, iTransformer, MMPD, PatchTST, S-Mamba,
   SimpleTM, TimeMixer and Transformer (`output/efficiency/results_by_dataset/` in `main.zip`) were timed on an RTX 4090
-  D, on ETTm1, Weather and ECL. On another GPU, time them again with the framework (from its root, `bash
+  D, on ETTm1, Weather and ECL; the GPU runs of this repository are on an RTX 4090, which has 128 streaming
+  multiprocessors to the 4090 D's 114. On another GPU, time them again with the framework (from its root, `bash
   scripts/efficiency/legacy/Exp4_ETTm1.sh`, and `Exp3_Weather.sh`, `Exp2_ECL.sh` and `Exp1_PEMS08.sh`, which append to
   that folder), and pass the folder with `--baselines`.
 - **The cost by the number of variables**: at batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first
