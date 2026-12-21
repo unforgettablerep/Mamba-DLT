@@ -56,6 +56,7 @@ class MixerBlock(nn.Module):
         self.ff = nn.Sequential(nn.Linear(D, d_ff), nn.GELU(), nn.Dropout(dropout), nn.Linear(d_ff, D))
         self.drop = nn.Dropout(dropout)
         self.p = dropout
+        self.on_attention = None                                      # a callback (weights, buckets): scripts/attention_check.py
         self.glob = None
         if global_attn:                                               # made after the others, without changing their initial values
             rng = torch.get_rng_state()
@@ -84,7 +85,10 @@ class MixerBlock(nn.Module):
         kg, vg = (t.view(B, -1, self.heads, self.dh) for t in self.kv(glob).chunk(2, dim=-1))   # [B, G, heads, dh]
         scale = self.dh ** -0.5
         s = torch.cat([torch.einsum("bchd,bcjhd->bchj", q, kn), torch.einsum("bchd,bghd->bchg", q, kg)], dim=-1) * scale
-        a = self.drop(torch.softmax(s, dim=-1))
+        a = torch.softmax(s, dim=-1)                                   # [B, C, heads, 1 + k + G]
+        if self.on_attention is not None:
+            self.on_attention(a.detach(), bucket)
+        a = self.drop(a)
         n = nb.shape[1]
         o = torch.einsum("bchj,bcjhd->bchd", a[..., :n], vn) + torch.einsum("bchg,bghd->bchd", a[..., n:], vg)
         z = z + self.drop(self.out(o.reshape(B, C, D)))

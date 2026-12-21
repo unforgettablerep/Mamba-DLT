@@ -172,7 +172,9 @@ python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base "" --new
 ```
 
 `results_gpu.tsv`, `results_gpu_v3.tsv` and `results_gpu_v3b.tsv` at the repository root hold the GPU runs of the
-first version, of the third, and of the third again (`--des v3`) next to the defaults (`--des fredf`).
+first version, of the third, and of the third again (`--des v3`) next to the defaults before the current ones
+(`--des fredf`); `results_gpu_v4.tsv` those of the current defaults (`--des v4`), of the daily cycle (`--des day`) and
+of the attention over all variables (`--des global`).
 
 ## Normalisation
 
@@ -289,7 +291,8 @@ These are the results of the first version of DLTNet (`--dn_backbone ci --dn_cyc
 the standardised scale. `python scripts/results_table.py --readme` rebuilds them from `results/results.tsv`. The GPU
 runs of the same version, all 13 datasets, are in `results_gpu.tsv` (`python scripts/results_table.py --file
 results_gpu.tsv`). The GPU runs of the third version, all 52 settings, are in `results_gpu_v3.tsv`, and those of the
-defaults (the third version with the frequency loss, `--des fredf`) in `results_gpu_v3b.tsv`. [Against the latest
+defaults before the current ones (the third version with the frequency loss, `--des fredf`) in `results_gpu_v3b.tsv`,
+and those of the current defaults (`--des v4`) in `results_gpu_v4.tsv`. [Against the latest
 models](#against-the-latest-models) compares the defaults with the latest published models, [Where the third version
 lags](#where-the-third-version-lags) the third version with S-Mamba and TQNet, and [From the second to the third
 version](#from-the-second-to-the-third-version) has the tests on one CPU thread.
@@ -316,30 +319,30 @@ Not finished yet: ETTm1, ETTm2, Weather, ECL, Traffic, Solar, PEMS07.
 
 ## Against the latest models
 
-`results_gpu_v3b.tsv` at the repository root holds two GPU runs of all 52 settings, seed 2021, look-back 96 (code
-f0fe48b): the third version (`--des v3`) and the defaults, the third version with the frequency loss (`--des fredf`;
-the test that made it the default closes [Where the third version lags](#where-the-third-version-lags)). The table
-gives the test MSE of the defaults averaged over the four horizons of every dataset (96 to 720 steps; PEMS 12 to 96),
-against the averages reported with the same look-back and horizons by TQNet and TimeFilter (ICML 2025), TimeMixer++
-(ICLR 2025), OLinear (NeurIPS 2025), GTR (ICLR 2026) and PhaseOT (a preprint of December 2026). The lowest value and
-the rank are taken over the 19 published models of those papers' tables (`python scripts/compare_latest.py --file
-results_gpu_v3b.tsv --des fredf`; `--all` shows every model, `--metric mae` the MAE):
+`results_gpu_v4.tsv` at the repository root holds three GPU runs of all 52 settings, seed 2021, look-back 96 (code
+eaa137f): the defaults (`--des v4`), the daily cycle (`--des day`) and the attention over all variables
+(`--des global`); [The GPU runs of the defaults](#the-gpu-runs-of-the-defaults) has what they decided. The table gives
+the test MSE of the defaults averaged over the four horizons of every dataset (96 to 720 steps; PEMS 12 to 96), against
+the averages reported with the same look-back and horizons by TQNet and TimeFilter (ICML 2025), TimeMixer++ (ICLR 2025),
+OLinear (NeurIPS 2025), GTR (ICLR 2026) and PhaseOT (a preprint of December 2026). The lowest value and the rank are
+taken over the 19 published models of those papers' tables (`python scripts/compare_latest.py --file
+results_gpu_v4.tsv --des v4`; `--all` shows every model, `--metric mae` the MAE):
 
 | Dataset | DLTNet | TQNet | TimeFilter | TimeMixer++ | OLinear | GTR | PhaseOT * | Lowest | Change | Rank |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
-| ETTh1 | 0.4319 | 0.441 | 0.420 | 0.419 | 0.424 | 0.439 | 0.4054 | 0.419 (TimeMixer++) | +3.1% | 6 of 20 |
-| ETTh2 | 0.3718 | 0.378 | 0.364 | 0.339 | 0.367 | 0.372 | 0.3401 | 0.339 (TimeMixer++) | +9.7% | 9 of 20 |
-| ETTm1 | 0.3667 | 0.377 | 0.377 | 0.369 | 0.374 | 0.367 | 0.3574 | 0.367 (GTR) | -0.1% | 1 of 20 |
-| ETTm2 | 0.2677 | 0.277 | 0.272 | 0.269 | 0.270 | 0.268 | 0.269 | 0.266 (CycleNet) | +0.6% | 2 of 20 |
-| Weather | 0.2531 | 0.242 | 0.239 | 0.226 | 0.237 | 0.239 | 0.2433 | 0.226 (TimeMixer++) | +12.0% | 14 of 20 |
-| Exchange | 0.4972 |  |  | 0.357 | 0.355 |  |  | 0.333 (Fredformer) | +49.3% | 11 of 11 |
-| ECL | 0.1670 | 0.164 | 0.158 | 0.165 | 0.159 | 0.166 | 0.1658 | 0.158 (TimeFilter) | +5.7% | 6 of 20 |
-| Traffic | 0.4597 | 0.445 | 0.407 | 0.416 | 0.451 | 0.470 | 0.4572 | 0.407 (TimeFilter) | +13.0% | 11 of 20 |
-| Solar | 0.2019 | 0.198 | 0.223 | 0.203 | 0.215 | 0.194 | 0.2271 | 0.194 (GTR) | +4.1% | 3 of 20 |
-| PEMS03 | 0.0974 | 0.097 |  | 0.165 | 0.095 | 0.087 |  | 0.087 (GTR) | +11.9% | 4 of 16 |
-| PEMS04 | 0.0876 | 0.091 |  | 0.136 | 0.091 | 0.087 |  | 0.087 (GTR) | +0.6% | 2 of 16 |
-| PEMS07 | 0.0894 | 0.075 |  | 0.152 | 0.077 | 0.076 |  | 0.075 (TQNet) | +19.2% | 7 of 16 |
-| PEMS08 | 0.1217 | 0.142 |  | 0.200 | 0.113 | 0.142 |  | 0.113 (OLinear) | +7.7% | 2 of 16 |
+| ETTh1 | 0.4366 | 0.441 | 0.420 | 0.419 | 0.424 | 0.439 | 0.4054 | 0.419 (TimeMixer++) | +4.2% | 7 of 20 |
+| ETTh2 | 0.3757 | 0.378 | 0.364 | 0.339 | 0.367 | 0.372 | 0.3401 | 0.339 (TimeMixer++) | +10.8% | 12 of 20 |
+| ETTm1 | 0.3748 | 0.377 | 0.377 | 0.369 | 0.374 | 0.367 | 0.3574 | 0.367 (GTR) | +2.1% | 4 of 20 |
+| ETTm2 | 0.2753 | 0.277 | 0.272 | 0.269 | 0.270 | 0.268 | 0.269 | 0.266 (CycleNet) | +3.5% | 9 of 20 |
+| Weather | 0.2544 | 0.242 | 0.239 | 0.226 | 0.237 | 0.239 | 0.2433 | 0.226 (TimeMixer++) | +12.6% | 14 of 20 |
+| Exchange | 0.3641 |  |  | 0.357 | 0.355 |  |  | 0.333 (Fredformer) | +9.3% | 8 of 11 |
+| ECL | 0.1606 | 0.164 | 0.158 | 0.165 | 0.159 | 0.166 | 0.1658 | 0.158 (TimeFilter) | +1.7% | 3 of 20 |
+| Traffic | 0.4517 | 0.445 | 0.407 | 0.416 | 0.451 | 0.470 | 0.4572 | 0.407 (TimeFilter) | +11.0% | 10 of 20 |
+| Solar | 0.2055 | 0.198 | 0.223 | 0.203 | 0.215 | 0.194 | 0.2271 | 0.194 (GTR) | +6.0% | 4 of 20 |
+| PEMS03 | 0.1007 | 0.097 |  | 0.165 | 0.095 | 0.087 |  | 0.087 (GTR) | +15.7% | 4 of 16 |
+| PEMS04 | 0.0864 | 0.091 |  | 0.136 | 0.091 | 0.087 |  | 0.087 (GTR) | -0.6% | 1 of 16 |
+| PEMS07 | 0.0731 | 0.075 |  | 0.152 | 0.077 | 0.076 |  | 0.075 (TQNet) | -2.5% | 1 of 16 |
+| PEMS08 | 0.1193 | 0.142 |  | 0.200 | 0.113 | 0.142 |  | 0.113 (OLinear) | +5.6% | 2 of 16 |
 
 \* Preprint (mean of three runs), not in the lowest value and the rank. Sources:
 [TQNet](https://arxiv.org/abs/2505.12917) (Table 2), [TimeFilter](https://arxiv.org/abs/2501.13041) (Tables 1 and 8),
@@ -347,20 +350,23 @@ results_gpu_v3b.tsv --des fredf`; `--all` shows every model, `--metric mae` the 
 [GTR](https://arxiv.org/abs/2602.10847) (Tables 1 and 2, also for RAFT, S-Mamba, CycleNet, SOFTS, TimeXer and the
 older models) and [PhaseOT](https://arxiv.org/abs/2612.26795) (Table 1, also for DTAF).
 
-- **Level with the best** on three datasets: ETTm1 (0.3667 against GTR's 0.367), ETTm2 (+0.6% against CycleNet) and
-  PEMS04 (+0.6% against GTR). These differences are below the spread of reruns.
-- **Close** on four: second on PEMS08 (OLinear's 0.113 is 7.7% lower; TQNet's and GTR's 0.142 are 17% higher), third
-  on Solar (+4.1% against GTR), sixth on ETTh1 (+3.1% against TimeMixer++), and on ETTh2 within 2.1% of every
-  published value but TimeMixer++'s 0.339, which lies 7% below the next one (TimeFilter's 0.364).
-- **Behind** on six: ECL (+5.7% against TimeFilter, +1.8% against TQNet), PEMS03 (+11.9% against GTR, +2.5% against
-  OLinear), Weather (+12.0% against TimeMixer++, +6.8% against OLinear), Traffic (+13.0% against TimeFilter, 11th of
-  20), PEMS07 (+19.2% against TQNet) and Exchange (+49.3%, last of 11).
-- **PEMS at 12 to 48 steps.** TimeFilter reports PEMS only at these horizons. Averaged over them, DLTNet scores 0.079,
-  0.078, 0.074 and 0.097 on PEMS03, PEMS04, PEMS07 and PEMS08, against TimeFilter's 0.084, 0.083, 0.071 and 0.083.
-- **MAE** (`--metric mae`): lowest on none; within 2% of the lowest on ETTh1 and PEMS04, within 5% on ETTm1, ETTm2 and
-  PEMS08, and 5% to 17% above it on the other eight. OLinear has the lowest MAE on eight datasets; it trains with
-  CARD's weighted L1 loss, which favours the MAE. On Traffic DLTNet ranks fifth on the MAE and eleventh on the MSE:
-  most of its errors are small, and a few are large.
+- **Lowest** on two datasets: PEMS04 (0.0864 against GTR's 0.087) and PEMS07 (0.0731 against TQNet's 0.075); by the
+  MAE also on PEMS08 (0.1895 against OLinear's 0.194).
+- **Within 5%** on four: ECL (+1.7% against TimeFilter), ETTm1 (+2.1% against GTR), ETTm2 (+3.5% against CycleNet) and
+  ETTh1 (+4.2% against TimeMixer++).
+- **Behind** on seven: PEMS08 (+5.6% against OLinear, second of 16), Solar (+6.0% against GTR), Exchange (+9.3% against
+  Fredformer), ETTh2 (+10.8% against TimeMixer++), Traffic (+11.0% against TimeFilter), Weather (+12.6% against
+  TimeMixer++) and PEMS03 (+15.7% against GTR).
+- **PEMS at 12 to 48 steps.** TimeFilter reports PEMS only at these horizons. Averaged over them, DLTNet scores 0.084,
+  0.080, 0.065 and 0.097 on PEMS03, PEMS04, PEMS07 and PEMS08, against TimeFilter's 0.084, 0.083, 0.071 and 0.083.
+- **MAE** (`--metric mae`): lowest on PEMS04 (-2.0%), PEMS07 (-3.4%) and PEMS08 (-2.3%), 1% to 5% above the lowest on
+  ETTh1, ETTm1, ETTm2, ECL and Exchange, and 5% to 16% above it on PEMS03, ETTh2, Traffic, Weather and Solar. OLinear
+  has the lowest MAE on six datasets. On Traffic DLTNet ranks fifth on the MAE and tenth on the MSE: most of its errors
+  are small, and a few are large.
+- **Against the defaults before them** (the `fredf` rows of `results_gpu_v3b.tsv`: a daily cycle, 168 steps on ECL and
+  Traffic and 1 on Exchange, and no lead-time weights), the mean test MSE of a dataset fell on Exchange (-26.8%),
+  PEMS07 (-18.2%), ECL (-3.8%), PEMS08 (-1.9%), Traffic (-1.7%) and PEMS04 (-1.3%), and rose on PEMS03 (+3.4%), ETTm2
+  (+2.8%), ETTm1 (+2.2%), Solar (+1.8%), ETTh1 and ETTh2 (+1.1%) and Weather (+0.5%).
 
 What the comparison can and cannot say:
 
@@ -368,18 +374,20 @@ What the comparison can and cannot say:
   the depth per dataset or per group of datasets: OLinear from three rates, three widths, four batch sizes and three
   depths; TimeFilter gives a table of settings per dataset; GTR picks the rate from three; TQNet uses one rate for ETT
   and one for the rest. DLTNet runs one configuration on every dataset.
-- **One seed.** Two GPU runs of the same defaults (`results_gpu_v3.tsv` and the `v3` rows of `results_gpu_v3b.tsv`)
-  differ by 2.0% per setting on the test split on average, and by 24% on Exchange at 720 steps. Differences of a few
-  percent on one dataset are not settled by one run.
+- **One seed.** Two GPU runs of the third version (`results_gpu_v3.tsv` and the `v3` rows of `results_gpu_v3b.tsv`)
+  differ by 2.0% per setting on the test split on average (0.4% at the median), and by 24% on Exchange at 720 steps.
+  Differences of a few percent on one dataset are not settled by one run.
 - **Copied numbers.** The other models' numbers come from the papers' tables; none was rerun here. Here the test split
   holds every window, as in TQNet and CycleNet; code that drops the last incomplete test batch scores a few windows
   fewer.
-- **Where the gaps come from.** The four causes of [Where the third version lags](#where-the-third-version-lags) still
-  hold: Weather's cycle, Traffic's 862 sensors (S-Mamba, SOFTS and TimeFilter mix all variables), PEMS07's
-  normalisation, and the level of long forecasts. Exchange shows the last most clearly: at 720 steps the anchor alone
-  scores 0.836 on the test split, OLinear 0.837 and the trained model 1.345, and the 41 validation windows of that
-  setting do not show it. [Long forecasts and all variables](#long-forecasts-and-all-variables) has the next step on
-  the first two and the last.
+- **Where the gaps come from.** Traffic records its 862 sensors every hour, and 98% of the selected pairs peak at lag 0
+  (`python scripts/neighbour_check.py`): the delays between the sensors are shorter than a step, so the lags have
+  nothing to add there, and the models that mix all variables (TimeFilter, SOFTS, S-Mamba) lead. On PEMS, sampled every
+  5 minutes, 19% to 40% of the pairs peak one step or more apart, and DLTNet leads on PEMS04 and PEMS07. On PEMS03 the
+  validation and the test split disagree: the daily cycle is 11.7% worse on the first and 5.4% better on the second.
+  The current defaults closed most of the gap of the long forecasts: on Exchange at 720 steps the trained model scores
+  0.856 on the test split, against 1.345 before them (the anchor alone scored 0.836 there before them, OLinear 0.837);
+  `scripts/shrink_check.py` at `kappa` 0 shows how much of it the lead-time weights make.
 
 ## Where the third version lags
 
@@ -671,7 +679,7 @@ first runs started the attention's output layer at random, as iTransformer does;
   against 0.0980). The neighbours and the core token already carry what the other sensors add there, and the attention
   over all 170 costs 40% to 70% more time per epoch on one CPU thread.
 - So `--dn_global` stays off. Traffic, ECL, Solar and PEMS07, where full attention could matter most, are too large for
-  CPU runs; [The next GPU runs](#the-next-gpu-runs) include an optional test on every dataset.
+  CPU runs; [The GPU runs of the defaults](#the-gpu-runs-of-the-defaults) test it on every dataset.
 <!-- /global -->
 
 ## One cycle for every dataset
@@ -776,35 +784,68 @@ is for reference. The share is the median over the variables:
   On these datasets the table had a day, and after training the week adds little there. The rule is the one way found to
   keep the week of ECL and Traffic, where a day costs the anchor 20% to 47%, without a setting per dataset; the CPU
   cannot train those, nor PEMS03, PEMS04 and PEMS07, in full. The GPU decides between the week and the day
-  (`--cycle_week 0`), each the same on every dataset ([The next GPU runs](#the-next-gpu-runs)).
+  (`--cycle_week 0`), each the same on every dataset ([The GPU runs of the defaults](#the-gpu-runs-of-the-defaults)).
 <!-- /weekly -->
 
-## The next GPU runs
+## The GPU runs of the defaults
 
-Three changes since the GPU runs of `results_gpu_v3b.tsv` need the GPU: the weights of `--dn_shrink` and the weekly
-cycle, both defaults now, and the attention over all variables (`--dn_global`, off). Two steps decide them by the
-validation rule. The first needs no training: it applies the weights of several `kappa` to the checkpoints of the
-defaults before them (the `fredf` rows of `results_gpu_v3b.tsv`, their checkpoints in `checkpoints/`), all 52 settings,
-each rebuilt as it ran, with its own cycle. The second trains the new defaults on every dataset and, optionally and in
-the same batch, the all-variable attention:
+The batches planned here ran on all 52 settings (`results_gpu_v4.tsv`, code eaa137f). By the validation rule, the mean
+over the 52 settings of the relative change of the validation MSE:
+
+| Batch | Against | Validation | Lower on | Test | Decision |
+| --- | --- | ---: | ---: | ---: | --- |
+| `v4`: the shrunk week and `--dn_shrink 15` | `fredf` of `results_gpu_v3b.tsv` | -1.98% | 27 of 52 | -1.40% | the defaults |
+| `day`: `--cycle_week 0` | `v4` | +2.56% | 21 of 52 | +0.64% | the week stays |
+| `global`: `--dn_global 1` | `v4` | +0.39% | 20 of 52 | -0.05% | stays off |
 
 ```bash
-python scripts/shrink_check.py --file results/results_gpu_v3b.tsv --des fredf --kappa 5 10 15 20 30 --device cuda
-R="--device cuda --result_file results/results_gpu_v4.tsv"
-ARGS="$R --des v4" bash scripts/train_all.sh                    # the defaults (--dn_shrink 15, the weekly cycle)
-ARGS="$R --des day --cycle_week 0" bash scripts/train_all.sh    # optional: a day on every dataset instead
-ARGS="$R --des global --dn_global 1" bash scripts/train_all.sh  # optional: with the all-variable attention
-python scripts/compare_runs.py --file results/results_gpu_v4.tsv --new v4 --base_file results/results_gpu_v3b.tsv --base fredf
-python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new day
-python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new global
-python scripts/compare_latest.py --file results/results_gpu_v4.tsv --des v4
+python scripts/compare_runs.py --file results_gpu_v4.tsv --new v4 --base_file results_gpu_v3b.tsv --base fredf
+python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new day
+python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new global
 ```
 
-The `kappa` with the largest mean validation change over the 52 settings in the first step becomes the default.
-`--cycle_week 0` and `--dn_global 1` each become one if they lower the mean validation MSE of the 52 settings in the
-second. The first `compare_runs.py` shows what the weights and the weekly cycle change together against the defaults
-before them, setting by setting; its two anchor columns show the cycle's share. The batches can run on several cards
-at once (`CUDA_VISIBLE_DEVICES`), and a batch can be left out: each is compared with `v4` alone.
+- **The week.** The daily cycle raises the validation MSE by 5% to 12% on ECL, Traffic, PEMS03 and PEMS07, where the
+  share of the week kept is near 1, and lowers it by 1% to 2% on ETTh2, ETTm2 and Weather. With the week, the anchor
+  alone is 19% to 44% lower on ECL, Traffic and PEMS than with the day, and within 2% of it elsewhere.
+- **All variables.** The attention over all variables moves the validation MSE of every dataset by less than 2%; on the
+  test split it lowers Traffic, ECL, Solar and Exchange by 1.1% to 2.0% and raises Weather by 1.5% and PEMS03 by 3.0%.
+- **The corrections.** The trained model lowers the validation MSE of its anchor by 7.7% over the 52 settings (on 49 of
+  them): most on Solar (17.8%) and PEMS07 (16.8%), least on ETTh1 (1.3%) and ETTh2 (0.1%).
+- **Cost.** The 52 settings of `v4` took 2.5 hours of training on one GPU, validation included; `day` and `global` took
+  3.0 and 2.9 hours.
+
+`kappa` stays at 15: `scripts/shrink_check.py` was not part of the uploaded runs.
+
+### The runs the paper still needs
+
+The paper (unforgettablerep/Mamba-DLT-paper) reports the `v4` rows. Three steps on the GPU fill what it still leaves
+blank. The first needs no training: it reads the checkpoints of `v4` (`checkpoints/`), so it runs on the machine that
+trained them. `shrink_check.py` gives the curve of `kappa` and, at `kappa` 0, the ablation without the lead-time
+weights (k); `attention_check.py` gives the attention of the mixer on every lag bucket. The second trains the ablation
+variants of the paper, each on all 52 settings, under its own label (about 2.5 to 3 hours each; the batches can run on
+several cards at once). The third, the time per epoch and the peak memory against iTransformer, SOFTS, TQNet, S-Mamba
+and TimeFilter on Traffic and PEMS07, needs those models' code, which this repository does not hold.
+
+```bash
+python scripts/shrink_check.py --file results/results_gpu_v4.tsv --des v4 --kappa 5 10 15 20 30 50 --device cuda | tee shrink_v4.txt
+python scripts/attention_check.py --file results/results_gpu_v4.tsv --des v4 --device cuda --out attention_v4.tsv
+R="--device cuda --result_file results/results_gpu_v5.tsv"
+ARGS="$R --des abl_g --dn_mixer_lags 0" bash scripts/train_all.sh         # (g) the mixer without the lag embeddings
+ARGS="$R --des abl_h --dn_transfer lag0" bash scripts/train_all.sh        # (h) the transfer at lag 0
+ARGS="$R --des abl_e --dn_backbone ci" bash scripts/train_all.sh          # (e) without the mixer
+ARGS="$R --des abl_f --dn_transfer none" bash scripts/train_all.sh        # (f) without the transfer
+ARGS="$R --des abl_i --dlt_neighbours random" bash scripts/train_all.sh   # (i) random neighbours
+ARGS="$R --des abl_a --dn_anchor none" bash scripts/train_all.sh          # (a) without the closed-form anchor
+ARGS="$R --des abl_b --dn_anchor_lr 1" bash scripts/train_all.sh          # (b) the anchor trained with the rest
+ARGS="$R --des abl_d --dn_cycle 0" bash scripts/train_all.sh              # (d) without a cycle
+ARGS="$R --des abl_l --freq_loss 0" bash scripts/train_all.sh             # (l) the MSE instead of FreDF's loss
+ARGS="$R --des abl_m --lag_loss 0" bash scripts/train_all.sh              # (m) without the lag-aligned loss
+ARGS="$R --des abl_n --dn_aux 0" bash scripts/train_all.sh                # (n) without the supervision of the base
+python scripts/compare_runs.py --file results/results_gpu_v5.tsv --new abl_g --base_file results/results_gpu_v4.tsv --base v4
+```
+
+The variants are listed by what the paper needs most: (g), (h), (e), (f) and (i) test the neighbours and their lags.
+Upload `shrink_v4.txt`, `attention_v4.tsv` and `results_gpu_v5.tsv`; a batch can be left out or uploaded alone.
 
 ## Why the model changed
 
@@ -1039,6 +1080,8 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `scripts/compare_latest.py` | the test results against those reported for the latest models (look-back 96) |
 | `scripts/shrink_check.py` | the weights of `--dn_shrink` on finished runs, for several `kappa`, without training again |
 | `scripts/cycle_check.py` | the anchor alone under the day, the week and the shrunk week of a dataset, on the validation split |
+| `scripts/neighbour_check.py` | the neighbours, peak lags and weekly shares of every dataset, before training |
+| `scripts/attention_check.py` | the attention of the mixer on every lag bucket on finished runs, without training again |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
 | `src/layers/DLTNet_anchor.py` | the anchor: the cycle and the linear map in closed form |
 | `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |
@@ -1051,7 +1094,8 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `src/configs/` | the options of `run.py` |
 | `results/results.tsv` | one row per run |
 | `results_gpu.tsv`, `results_gpu_v3.tsv` | the GPU runs of the first and the third version |
-| `results_gpu_v3b.tsv` | GPU runs of the third version again (`v3`) and of the defaults (`fredf`) |
+| `results_gpu_v3b.tsv` | GPU runs of the third version again (`v3`) and of the defaults before the current ones (`fredf`) |
+| `results_gpu_v4.tsv` | GPU runs of the current defaults (`v4`), the daily cycle (`day`) and all variables (`global`) |
 
 ## Notes
 
