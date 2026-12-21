@@ -142,14 +142,16 @@ class Windows(Dataset):
 
 
 def load_splits(args):
-    """{split: Windows} of args.dataset; sets args.enc_in, the number of variables, args.cycle_len, the steps of the cycle,
-    and args.day_len, those of a day"""
+    """{split: Windows} of args.dataset (with --n_vars N > 0, its first N variables); sets args.enc_in, the number of
+    variables, args.cycle_len, the steps of the cycle, and args.day_len, those of a day"""
     path = data_file(args.dataset, args.data_dir)
     _, rule, shape, _ = DATASETS[args.dataset]
     values = read_values(path)
     marks = read_marks(path)
     if values.shape != shape:
         print("WARNING: {} has {} rows x {} variables, the published file {} x {}".format(path, *values.shape, *shape))
+    if getattr(args, "n_vars", 0) > 0:                                 # --n_vars N: the first N variables only
+        values = values[:, :args.n_vars]
     spans = split_spans(rule, len(values), args.seq_len)
     values = fill_missing(values, spans[0][1])
     scaled = StandardScaler().fit(values[:spans[0][1]]).transform(values)

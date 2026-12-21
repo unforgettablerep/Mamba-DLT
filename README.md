@@ -253,6 +253,7 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
 | `--device` | `auto` | `auto` (CUDA when available), `cpu`, `cuda` |
 | `--threads` | 0 | CPU threads of PyTorch (0: its default) |
 | `--test_batch_size` | 0 | test batch size (0: `--batch_size`) |
+| `--n_vars` | 0 | N > 0: only the first N variables of the dataset (the cost by the number of variables of `scripts/efficiency.py`) |
 | `--result_file` | `./results/results.tsv` | the TSV that gets one row per run |
 | `--des` | | free label of the run (result row and checkpoint name) |
 | `--dn_transfer` | `basis` | kernels: `basis` (lag kernels), `shift` (one tap at the CCF peak lag), `lag0` (lag 0 only), `none` (the base alone) |
@@ -816,36 +817,161 @@ python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new global
 
 `kappa` stays at 15: `scripts/shrink_check.py` was not part of the uploaded runs.
 
-### The runs the paper still needs
+## The experiments of the paper
 
-The paper (unforgettablerep/Mamba-DLT-paper) reports the `v4` rows. Three steps on the GPU fill what it still leaves
-blank. The first needs no training: it reads the checkpoints of `v4` (`checkpoints/`), so it runs on the machine that
-trained them. `shrink_check.py` gives the curve of `kappa` and, at `kappa` 0, the ablation without the lead-time
-weights (k); `attention_check.py` gives the attention of the mixer on every lag bucket. The second trains the ablation
-variants of the paper, each on all 52 settings, under its own label (about 2.5 to 3 hours each; the batches can run on
-several cards at once). The third, the time per epoch and the peak memory against iTransformer, SOFTS, TQNet, S-Mamba
-and TimeFilter on Traffic and PEMS07, needs those models' code, which this repository does not hold.
+The paper (unforgettablerep/Mamba-DLT-paper) reports the `v4` rows as its main results. Its other experiments are
+lists of jobs that `scripts/experiments.py` runs on a pool of GPUs, and `scripts/experiment_tables.py` turns their
+result files into Markdown tables. The designs follow the experiment workflows of the paperlib framework (`main.zip` of
+unforgettablerep/paperlib): an ablation that changes one part at a time against the full model, one hyperparameter at a
+time at horizon 96, perturbations of the standardised test inputs of trained models (zero-shot), and its efficiency
+protocol, whose records of eleven baselines stand beside DLTNet's. Where the claims of DLTNet need more, the designs go
+further: the ablation runs on all 52 settings of the main results and also removes each of the two contributions as a
+whole, and the robustness tests add perturbations that hit the neighbours and their lags.
 
 ```bash
-python scripts/shrink_check.py --file results/results_gpu_v4.tsv --des v4 --kappa 5 10 15 20 30 50 --device cuda | tee shrink_v4.txt
-python scripts/attention_check.py --file results/results_gpu_v4.tsv --des v4 --device cuda --out attention_v4.tsv
-R="--device cuda --result_file results/results_gpu_v5.tsv"
-ARGS="$R --des abl_g --dn_mixer_lags 0" bash scripts/train_all.sh         # (g) the mixer without the lag embeddings
-ARGS="$R --des abl_h --dn_transfer lag0" bash scripts/train_all.sh        # (h) the transfer at lag 0
-ARGS="$R --des abl_e --dn_backbone ci" bash scripts/train_all.sh          # (e) without the mixer
-ARGS="$R --des abl_f --dn_transfer none" bash scripts/train_all.sh        # (f) without the transfer
-ARGS="$R --des abl_i --dlt_neighbours random" bash scripts/train_all.sh   # (i) random neighbours
-ARGS="$R --des abl_a --dn_anchor none" bash scripts/train_all.sh          # (a) without the closed-form anchor
-ARGS="$R --des abl_b --dn_anchor_lr 1" bash scripts/train_all.sh          # (b) the anchor trained with the rest
-ARGS="$R --des abl_d --dn_cycle 0" bash scripts/train_all.sh              # (d) without a cycle
-ARGS="$R --des abl_l --freq_loss 0" bash scripts/train_all.sh             # (l) the MSE instead of FreDF's loss
-ARGS="$R --des abl_m --lag_loss 0" bash scripts/train_all.sh              # (m) without the lag-aligned loss
-ARGS="$R --des abl_n --dn_aux 0" bash scripts/train_all.sh                # (n) without the supervision of the base
-python scripts/compare_runs.py --file results/results_gpu_v5.tsv --new abl_g --base_file results/results_gpu_v4.tsv --base v4
+python scripts/experiments.py analysis --gpus 0                 # no training: the curve of kappa and the lag attention of v4
+python scripts/experiments.py robustness --gpus 0               # no training: v4 on perturbed test windows
+python scripts/experiments.py ablation --gpus 0,1,2,3           # 13 variants, each on all 52 settings
+python scripts/experiments.py sensitivity --gpus 0,1 --para 2   # 5 options, horizon 96, 5 datasets
+python scripts/experiments.py efficiency --gpus 0               # alone on its GPU
+python scripts/experiments.py robustness --gpus 0 --labels abl_o abl_p    # after the ablation: without the neighbours, without the lags
+python scripts/experiments.py seeds --gpus 0,1                  # optional: v4 with the seeds 2022 to 2025
+
+python scripts/experiment_tables.py ablation
+python scripts/experiment_tables.py sensitivity
+python scripts/experiment_tables.py robustness --labels v4 abl_o abl_p
+python scripts/experiment_tables.py efficiency --baselines <paperlib>/output/efficiency/results_by_dataset
+python scripts/experiment_tables.py kappa
+python scripts/experiment_tables.py seeds
 ```
 
-The variants are listed by what the paper needs most: (g), (h), (e), (f) and (i) test the neighbours and their lags.
-Upload `shrink_v4.txt`, `attention_v4.tsv` and `results_gpu_v5.tsv`; a batch can be left out or uploaded alone.
+Every job is one process (`run.py` or a script of `scripts/`) on one GPU of `--gpus`, with `--para` jobs on a GPU at
+a time; its log goes to `logs/<experiment>/`. A job whose rows are in its result file already is skipped, so a stopped
+experiment resumes where it stopped (Ctrl-C or `kill` stops its running jobs too). The ablation rows of the earlier
+commands (`results/results_gpu_v5.tsv`, labels `abl_<letter>`) count as done. `--datasets`, `--variants`, `--params`,
+`--seeds` and `--labels` narrow an experiment, `--dry_run` prints its jobs without running them, and `--data_dir`
+points at the data. The runs of `v4` are read from `results/results_gpu_v4.tsv`, or from the copy at the repository
+root. Robustness and analysis load the checkpoints of the runs (`checkpoints/`), so they run on the machine that
+trained them.
+
+| Experiment | Training | Result file | Label of the rows |
+| --- | --- | --- | --- |
+| `ablation` | 52 runs per variant (`v4`: 2.5 hours on one GPU) | `results/results_gpu_v5.tsv` | `abl_<letter>` |
+| `sensitivity` | one run per value and dataset (`v4` at 96 on the five: 9.3 minutes) | `results/sensitivity.tsv` | `sens_<option>_<value>`, `sens_default` |
+| `robustness` | none: the checkpoints of the label | `results/robustness.tsv` | the label of the runs |
+| `efficiency` | four runs at batch 16; the rest timing only | `results/efficiency.tsv` | the variant |
+| `analysis` | none: the checkpoints of `v4` | `results/kappa_v4.tsv`, `results/attention_v4.tsv` | `v4` |
+| `seeds` | 52 runs per seed | `results/results_gpu_v4_seeds.tsv` | `v4` |
+
+### Ablation
+
+Every variant changes one part of the configuration (the options of `run.py` below, every other option at its default)
+and runs on all 52 settings. (o) and (p) take away each of the two contributions as a whole; the others take apart the
+neighbours, the lags, the anchor and the training. The launcher trains the variants in the order of the table, so the
+ones the paper needs most finish first. (c) and (j) ran with the configuration, and (k) needs no training: the analysis
+gives it as `kappa` 0 on the checkpoints of `v4` (`--variants k` trains it instead, with early stopping on the
+unshrunk validation MSE).
+
+| Variant | Options | What it removes or changes |
+| --- | --- | --- |
+| (o) | `--dn_backbone ci --dn_transfer none` | the neighbours: no path between the variables, (e) and (f) together |
+| (p) | `--dn_mixer_lags 0 --dn_transfer lag0 --lag_loss 0` | the lags: the neighbours at lag 0 in the mixer and the transfer and no lag-aligned loss, (g), (h) and (m) together; the neighbours are still those of the lagged correlations |
+| (e) | `--dn_backbone ci` | the mixer: a channel-independent base, the transfer kept |
+| (f) | `--dn_transfer none` | the lead-lag transfer |
+| (i) | `--dlt_neighbours random` | the selection: as many neighbours, drawn at random |
+| (j) | `--dn_global 1` | adds the attention over all variables: label `global` of `results_gpu_v4.tsv` |
+| (g) | `--dn_mixer_lags 0` | the lags in the mixer: every neighbour in the bucket of lag 0 |
+| (h) | `--dn_transfer lag0` | the lags in the transfer: every leader at lag 0 |
+| (m) | `--lag_loss 0` | the lag-aligned loss |
+| (a) | `--dn_anchor none` | the closed form: the cycle and the linear map learned from their initial values; the shrinkage is off with it |
+| (b) | `--dn_anchor_lr 1` | the fixed anchor: trained with the rest |
+| (c) | `--cycle_week 0` | the week: the daily cycle; label `day` of `results_gpu_v4.tsv` |
+| (d) | `--dn_cycle 0` | the cycle |
+| (k) | `--dn_shrink 0` | the shrinkage by lead time: `kappa` 0 on the checkpoints of `v4` (analysis) |
+| (l) | `--freq_loss 0` | FreDF's loss: the MSE |
+| (n) | `--dn_aux 0` | the supervision of the base forecast |
+
+`python scripts/experiment_tables.py ablation` gives the test MSE per dataset and, against `v4`, the mean relative
+change of the validation and of the test MSE over the settings both have, as in [The GPU runs of the
+defaults](#the-gpu-runs-of-the-defaults).
+
+### Hyperparameter sensitivity
+
+One option at a time takes the values below, every other option staying at the configuration, at horizon 96 on ETTh1,
+ETTm1, Weather, ECL and PEMS08 (7 to 321 variables, hourly to 5-minute data), with seed 2021 (`--seeds 2021 2022 2023`:
+the mean and standard deviation over three). The first five options run by default and `--params all` adds the other
+four. A value that gives the configuration on a dataset is not run again: `k` is at most `C - 1`, so on ETTh1 and
+ETTm1 (`C = 7`) 8 and 16 are the configuration. A look-back of 48 runs with the largest lag 47, since the model needs
+`L < T`. The table reports the change of the test and of the validation MSE against the configuration; the
+configuration stays as it is, chosen before on validation data.
+
+| Option | Values (configuration first) | What it varies |
+| --- | --- | --- |
+| `--dlt_k` | 8; 2, 4, 16 | the number of neighbours of a variable |
+| `--dlt_L` | 48; 12, 24, 72 | the largest lag of the neighbours |
+| `--d_model` | 256; 64, 128, 512 | the width of the base and the mixer |
+| `--learning_rate` | 0.003; 0.0005, 0.001, 0.01 | the learning rate |
+| `--seq_len` | 96; 48, 192, 336, 720 | the look-back |
+| `--dn_blocks` | 2; 1, 3, 4 | the blocks of the mixer |
+| `--lag_loss` | 0.5; 0, 0.25, 0.75 | the weight of the lag-aligned loss |
+| `--freq_loss` | 0.8; 0, 0.5, 1 | the weight of the frequency term of FreDF's loss |
+| `--dropout` | 0.1; 0, 0.2, 0.3 | the dropout |
+
+`kappa` (`--dn_shrink`) needs no training: the analysis scores 0, 5, 10, 15, 20, 30 and 50 on the checkpoints of
+`v4` (`python scripts/experiment_tables.py kappa`).
+
+### Robustness
+
+No training (`scripts/robustness_check.py`): the checkpoints of the runs of a label (`v4` by default; the labels
+`abl_<letter>` from the ablation file) forecast every test window from its clean look-back window and from the window
+perturbed, at four levels of each perturbation. The targets stay clean, and the errors are measured on the
+standardised scale, as in training.
+
+| Perturbation | Levels | What happens to the look-back window |
+| --- | --- | --- |
+| `noise` | sigma 0.1, 0.2, 0.3, 0.5 | Gaussian noise added to every standardised value: the robustness runs of the paperlib framework |
+| `missing` | p 0.1, 0.2, 0.3, 0.5 | every value missing with probability p, filled with the last value observed before it |
+| `outage` | p 0.1, 0.2, 0.3, 0.5 | every variable missing for the whole window with probability p (a failed sensor), filled with 0, its training mean |
+| `delay` | s 1, 2, 4, 8 | the clock of every variable d steps behind, d drawn from 0 to s: the lags between the variables shift |
+
+Outages and delays test the two contributions at their weak points: a model that reads its neighbours may forecast a
+variable worse when a neighbour fails, and one that reads their lags may suffer when the clocks drift apart. Under an
+outage the rows also give the MSE over the variables that did not fail against that of the clean windows on the same
+values (`change_kept`): 0 for a channel-independent model such as (o). (o) and (p) are therefore the references for
+`v4` (`--labels v4 abl_o abl_p`). The perturbations are drawn from generators seeded by the dataset, the horizon, the
+perturbation and its level, not by the label, so every label is scored on the same perturbed windows.
+
+### Efficiency
+
+`scripts/efficiency.py` measures on one GPU, in FP32, with nothing else running on it:
+
+- **The protocol of the paperlib framework**: batch 16, 10 epochs (patience 10), seed 2023, on ETTm1 96, Weather 96,
+  ECL 336 and PEMS08 12. DLTNet is trained and tested there as `run.py` does, every other option at the configuration,
+  and then timed: its parameters, the time of a training step (the batch, the forward pass, the loss, the backward pass
+  and the step, the mean over 100 steps after 20), the time of the forward pass of a test batch (synchronised, the
+  first 5 test batches left out, as the framework does), the peak GPU memory in training and in inference, and the test
+  MSE. The framework's records of Autoformer, DLinear, Flowformer, Informer, iTransformer, MMPD, PatchTST, S-Mamba,
+  SimpleTM, TimeMixer and Transformer (`output/efficiency/results_by_dataset/` in `main.zip`) were timed on an RTX 4090
+  D, on ETTm1, Weather and ECL. On another GPU, time them again with the framework (from its root, `bash
+  scripts/efficiency/legacy/Exp4_ETTm1.sh`, and `Exp3_Weather.sh`, `Exp2_ECL.sh` and `Exp1_PEMS08.sh`, which append to
+  that folder), and pass the folder with `--baselines`.
+- **The cost by the number of variables**: at batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first
+  100, 200 and 400 variables (`--n_vars`) and with all of them (883 and 862), for DLTNet and three variants: `global`
+  (`--dn_global 1`: every mixer block also attends to all variables, as iTransformer does), `dense` (`--dlt_neighbours
+  all`: every other variable a lagged neighbour) and `ci` (`--dn_backbone ci --dn_transfer none`: no path between the
+  variables). The neighbour attention of DLTNet takes `C (k + 2)` pairs, against `C^2` for the attention over all
+  variables; a setting that runs out of memory gets the status `oom`.
+
+### Analysis and seeds
+
+`analysis` runs `scripts/shrink_check.py` (the validation and test MSE of the checkpoints of `v4` at `kappa` 0, 5, 10,
+15, 20, 30 and 50, without training again) and `scripts/attention_check.py` (the attention of the mixer on the variable
+itself, on the core token and on every lag bucket of its neighbours). `seeds` trains the configuration on all 52
+settings with the seeds 2022 to 2025, for the spread of the main results over seeds.
+
+Upload the result files under `results/` (`results_gpu_v5.tsv`, `sensitivity.tsv`, `robustness.tsv`,
+`efficiency.tsv`, `kappa_v4.tsv`, `attention_v4.tsv` and, if run, `results_gpu_v4_seeds.tsv`); any of them can come
+alone.
 
 ## Why the model changed
 
@@ -1082,6 +1208,10 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `scripts/cycle_check.py` | the anchor alone under the day, the week and the shrunk week of a dataset, on the validation split |
 | `scripts/neighbour_check.py` | the neighbours, peak lags and weekly shares of every dataset, before training |
 | `scripts/attention_check.py` | the attention of the mixer on every lag bucket on finished runs, without training again |
+| `scripts/experiments.py` | the experiments of the paper (ablation, sensitivity, robustness, efficiency, analysis, seeds) on a pool of GPUs |
+| `scripts/experiment_tables.py` | the tables of those experiments, the efficiency beside the baselines of the paperlib framework |
+| `scripts/robustness_check.py` | finished runs on perturbed look-back windows (noise, missing values, outages, delays), without training again |
+| `scripts/efficiency.py` | parameters, the time of a training step and of inference, peak GPU memory; `--n_vars` for the scaling |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
 | `src/layers/DLTNet_anchor.py` | the anchor: the cycle and the linear map in closed form |
 | `src/layers/DLTNet_layers.py` | the transfer: lag kernels, observed and predicted parts |

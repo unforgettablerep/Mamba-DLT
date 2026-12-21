@@ -65,24 +65,32 @@ class Experiment:
             if warm:                                                   # the first epoch: the rate rises linearly from 0
                 for group in optimizer.param_groups:
                     group["lr"] = args.learning_rate * group.get("lr_scale", 1.0) * (i + 1) / steps
-            optimizer.zero_grad()
-            x, y = x.to(self.device), y.to(self.device)
-            out = net(x, m.to(self.device), None, None, start=s.to(self.device))
-            loss = criterion(out, y)
-            losses.append(loss.item())
-            if args.freq_loss > 0:                                     # FreDF: the errors of the frequency components
-                loss = forecast_loss(out, y, args.freq_loss)
-            if self.pairs is not None:
-                loss = (1 - args.lag_loss) * loss + args.lag_loss * lag_residual_loss(out, y, *self.pairs)
-            loss = loss + net.extra_loss(x, out, y)
-            loss.backward()
-            optimizer.step()
+            mse, loss = self.train_step(x, y, m, s, optimizer, criterion)
+            losses.append(mse)
             if (i + 1) % 100 == 0:
                 speed = (time.time() - t0) / (i + 1)
                 print("\titers: {}/{}, epoch: {} | loss: {:.7f} | {:.3f}s/iter".format(i + 1, steps, epoch + 1, loss.item(), speed))
             if every and (i + 1) % every == 0 and i + 1 < steps and check(i + 1):
                 return float(np.average(losses)), True
         return float(np.average(losses)), False
+
+    def train_step(self, x, y, m, s, optimizer, criterion):
+        """one optimisation step on a batch (windows x, targets y, time marks m, first rows s): the training loss and its
+        gradient step. Returns (the MSE of the batch, the training loss as a tensor). scripts/efficiency.py times it."""
+        net, args = self.model, self.args
+        optimizer.zero_grad()
+        x, y = x.to(self.device), y.to(self.device)
+        out = net(x, m.to(self.device), None, None, start=s.to(self.device))
+        loss = criterion(out, y)
+        mse = loss.item()
+        if args.freq_loss > 0:                                         # FreDF: the errors of the frequency components
+            loss = forecast_loss(out, y, args.freq_loss)
+        if self.pairs is not None:
+            loss = (1 - args.lag_loss) * loss + args.lag_loss * lag_residual_loss(out, y, *self.pairs)
+        loss = loss + net.extra_loss(x, out, y)
+        loss.backward()
+        optimizer.step()
+        return mse, loss
 
     @torch.no_grad()
     def vali(self, loader, criterion):
@@ -140,16 +148,14 @@ class Experiment:
             return optim.AdamW(params, lr=args.learning_rate, weight_decay=args.weight_decay)
         return optim.Adam(params, lr=args.learning_rate)
 
-    def train(self):
+    def setup(self):
+        """Before training: the neighbours, lags and anchor of the training split (model.prepare), the pairs of the
+        lag-aligned loss and the optimizer of the first stage (with --dn_train twostage the transfer closed). Returns the
+        optimizer; train() calls it, and scripts/efficiency.py times it."""
         args, net = self.args, self.model
-        train_loader = make_loader(self.data["train"], args.batch_size, True, args.num_workers)
-        val_loader = make_loader(self.data["val"], args.batch_size, False, args.num_workers)
         net.prepare(self.data["train"])                                # neighbours, lags and the anchor (training split)
         if args.lag_loss > 0:
             self.pairs = self._loss_pairs()
-        os.makedirs(args.checkpoints, exist_ok=True)
-        path = os.path.join(args.checkpoints, checkpoint_name(args))
-        criterion = nn.MSELoss()
         two_stage = net.lag_train == "twostage"
         if two_stage:
             net.close_branch(True)
@@ -162,9 +168,18 @@ class Experiment:
             groups = [{"params": [p for p in params if id(p) not in anchor]}]
             if scale > 0:
                 groups.append({"params": [p for p in params if id(p) in anchor], "lr": args.learning_rate * scale, "lr_scale": scale})
-            optimizer = self._optimizer(groups)
-        else:
-            optimizer = self._optimizer(params)
+            return self._optimizer(groups)
+        return self._optimizer(params)
+
+    def train(self):
+        args, net = self.args, self.model
+        train_loader = make_loader(self.data["train"], args.batch_size, True, args.num_workers)
+        val_loader = make_loader(self.data["val"], args.batch_size, False, args.num_workers)
+        optimizer = self.setup()
+        os.makedirs(args.checkpoints, exist_ok=True)
+        path = os.path.join(args.checkpoints, checkpoint_name(args))
+        criterion = nn.MSELoss()
+        two_stage = net.lag_train == "twostage"
         start = time.time()
         every = getattr(args, "val_steps", 0)                          # with --val_steps the patience stays in epochs
         stopper = EarlyStopping(args.patience * ((len(train_loader) - 1) // every + 1 if every > 0 else 1))

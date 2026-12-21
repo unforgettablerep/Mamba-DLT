@@ -8,6 +8,8 @@ def add_common_args(parser):
     g.add_argument("--data_dir", type=str, default="./data", help="directory of the data files (scripts/download_data.sh)")
     g.add_argument("--seq_len", type=int, default=96, help="look-back window")
     g.add_argument("--pred_len", type=int, default=96, help="forecast horizon")
+    g.add_argument("--n_vars", type=int, default=0,
+                   help="N > 0: only the first N variables of the dataset (the scaling study of scripts/efficiency.py); 0: all")
     g.add_argument("--cycle_week", type=int, default=1,
                    help="1: the cycle is one week of steps on every dataset, shrunk toward one day by the anchor; 0: one day of steps on "
                         "every dataset (none on the daily Exchange)")

@@ -1,0 +1,371 @@
+"""The experiments of the paper beyond the main results, each a list of jobs run on a pool of GPUs.
+
+    python scripts/experiments.py ablation --gpus 0,1,2,3             the 13 ablation variants, every dataset and horizon
+    python scripts/experiments.py sensitivity --gpus 0,1 --para 2     one hyperparameter at a time, horizon 96
+    python scripts/experiments.py robustness --gpus 0                 perturbed test inputs on the trained runs (no training)
+    python scripts/experiments.py efficiency --gpus 0                 the cost, one job at a time on one GPU
+    python scripts/experiments.py analysis --gpus 0                   the curve of kappa and the lag attention of v4 (no training)
+    python scripts/experiments.py seeds --gpus 0,1                    (optional) the configuration with four more seeds
+    python scripts/experiments.py ablation --variants o p --datasets ETTh1 PEMS08 --dry_run     only print the jobs
+
+Every job is one process (run.py or a script of scripts/) on one GPU of --gpus (CUDA_VISIBLE_DEVICES), with --para jobs
+on a GPU at a time (efficiency: always one job, on the first GPU, so that nothing else runs while it is timed). A job
+whose result is in its result file already is skipped, so a stopped experiment resumes where it stopped. Every job writes
+its log to logs/<experiment>/. scripts/experiment_tables.py turns the result files into tables.
+
+- ablation (--variants, default ABLATION_ORDER): one part of the configuration changed per variant (ABLATION; the
+  paper's Table 2 and its appendix), every dataset (--datasets) at its four horizons; rows in --ablation_file with the
+  label abl_<letter>. (o) and (p) take away each of the two contributions whole, the neighbours and their lags; the
+  variants are trained in the order of the tables (ABLATION_GROUPS), so the ones the paper needs most finish first.
+  Variants c and j ran with the configuration (labels day and global of results_gpu_v4.tsv). Variant k, without the
+  lead-time shrinkage, needs no training: analysis gives it as kappa 0 on the checkpoints of v4 (--variants k trains
+  the configuration with --dn_shrink 0 instead, whose early stopping then sees the unshrunk validation MSE).
+- sensitivity (--params, default the first five of SWEEPS): one option at a time at the values of SWEEPS, the others at
+  the configuration, at horizon 96 on ETTh1, ETTm1, Weather, ECL and PEMS08 (--datasets), with --seeds (default 2021);
+  rows in --sensitivity_file with the label sens_<option>_<value>, and sens_default for the configuration. A value that
+  gives the configuration on a dataset (k is at most C - 1) is not run again; a look-back T of at most the maximum lag
+  L runs with L = T - 1 (the model needs L < T).
+- robustness (--labels, default v4): scripts/robustness_check.py on the trained runs of each label (abl_*: those of
+  --ablation_file, the others: --base_file), every dataset, noise, missing values, sensor outages and clock delays at
+  four levels each; rows in --robustness_file.
+- efficiency: scripts/efficiency.py. The protocol of the paperlib framework (batch 16, 10 epochs, seed 2023, trained and
+  tested) on ETTm1 96, Weather 96, ECL 336 and PEMS08 12, the settings of its efficiency runs of the baselines; and, at
+  batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first 100, 200 and 400 variables and all of them,
+  for DLTNet and three variants (global, dense, ci). Rows in --efficiency_file.
+- analysis: scripts/shrink_check.py (kappa 0 to 50) and scripts/attention_check.py on the runs v4 of --base_file;
+  results/kappa_v4.tsv and results/attention_v4.tsv.
+- seeds: the configuration on every dataset and horizon with the seeds --seeds (default 2022 to 2025), label v4, rows in
+  results/results_gpu_v4_seeds.tsv: the spread over seeds of the main results.
+"""
+import argparse
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
+from run import parse_args  # noqa: E402
+from src.data_provider.data_loader import DATASETS  # noqa: E402
+from src.utils.results import read_rows  # noqa: E402
+
+ALL = list(DATASETS)
+ABLATION = {                                                           # letter: (options of run.py, what the variant changes)
+    "a": (["--dn_anchor", "none"], "without the closed-form anchor (cycle and linear map learned from their initial values)"),
+    "b": (["--dn_anchor_lr", "1"], "the anchor trained with the rest"),
+    "c": (["--cycle_week", "0"], "the daily cycle"),
+    "d": (["--dn_cycle", "0"], "without a cycle"),
+    "e": (["--dn_backbone", "ci"], "channel-independent base (without the mixer)"),
+    "f": (["--dn_transfer", "none"], "without the lead-lag transfer"),
+    "g": (["--dn_mixer_lags", "0"], "the mixer without the lag embeddings"),
+    "h": (["--dn_transfer", "lag0"], "the transfer at lag 0"),
+    "i": (["--dlt_neighbours", "random"], "random neighbours"),
+    "j": (["--dn_global", "1"], "with the attention over all variables"),
+    "k": (["--dn_shrink", "0"], "without the lead-time shrinkage"),
+    "l": (["--freq_loss", "0"], "the MSE instead of the frequency loss"),
+    "m": (["--lag_loss", "0"], "without the lag-aligned loss"),
+    "n": (["--dn_aux", "0"], "without the supervision of the base forecast"),
+    "o": (["--dn_backbone", "ci", "--dn_transfer", "none"], "without the neighbours: no path between the variables (e and f)"),
+    "p": (["--dn_mixer_lags", "0", "--dn_transfer", "lag0", "--lag_loss", "0"],
+          "without the lags: the neighbours at lag 0 in the mixer and the transfer, no lag-aligned loss (g, h and m)"),
+}
+IN_V4 = {"c": "day", "j": "global"}                                    # variants run with the configuration (results_gpu_v4.tsv)
+ABLATION_GROUPS = "o p e f i j g h m a b c d k l n".split()            # both contributions; the neighbours; the lags; the anchor; the rest
+ABLATION_ORDER = [v for v in ABLATION_GROUPS if v not in IN_V4 and v != "k"]   # trained by default, in this order (k: analysis)
+SWEEPS = {                                                             # option of run.py: values (the configuration's among them)
+    "dlt_k": (2, 4, 8, 16),
+    "dlt_L": (12, 24, 48, 72),
+    "d_model": (64, 128, 256, 512),
+    "learning_rate": (0.0005, 0.001, 0.003, 0.01),
+    "seq_len": (48, 96, 192, 336, 720),
+    "dn_blocks": (1, 2, 3, 4),
+    "lag_loss": (0.0, 0.25, 0.5, 0.75),
+    "freq_loss": (0.0, 0.5, 0.8, 1.0),
+    "dropout": (0.0, 0.1, 0.2, 0.3),
+}
+CORE_SWEEPS = ("dlt_k", "dlt_L", "d_model", "learning_rate", "seq_len")
+SENSITIVITY_DATASETS = ("ETTh1", "ETTm1", "Weather", "ECL", "PEMS08")
+SENSITIVITY_HORIZON = 96
+EFFICIENCY_PROTOCOL = (("ETTm1", 96), ("Weather", 96), ("ECL", 336), ("PEMS08", 12))
+EFFICIENCY_PROTOCOL_ARGS = ["--batch_size", "16", "--train_epochs", "10", "--patience", "10", "--seed", "2023"]
+EFFICIENCY_SCALING = (("PEMS07", 96), ("Traffic", 96))
+EFFICIENCY_VARS = (100, 200, 400, 0)
+EFFICIENCY_VARIANTS = ("dltnet", "global", "dense", "ci")
+KAPPAS = (5, 10, 15, 20, 30, 50)
+DEFAULTS = vars(parse_args(["--dataset", "ETTh1"]))
+
+
+def n_vars(dataset):
+    return DATASETS[dataset][2][1]
+
+
+def horizons(dataset):
+    return DATASETS[dataset][3]
+
+
+def value_label(value):
+    return "{:g}".format(value)
+
+
+def sweep_point(option, value, dataset):
+    """the options of run.py that the value of option gives on dataset ({} for the configuration)"""
+    point = {} if value == DEFAULTS[option] else {option: value}
+    if option == "dlt_k":                                               # the model takes at most C - 1 neighbours
+        cap = n_vars(dataset) - 1
+        point = {} if min(value, cap) == min(DEFAULTS["dlt_k"], cap) else {"dlt_k": min(value, cap)}
+    if option == "seq_len" and value <= DEFAULTS["dlt_L"]:              # the lags need L < T
+        point["dlt_L"] = value - 1
+    return point
+
+
+def sweep_label(option, value, dataset):
+    """the label of the run that gives the value of option on dataset: the first value of SWEEPS[option] that gives the
+    same options of run.py, sens_default for the configuration"""
+    point = sweep_point(option, value, dataset)
+    if not point:
+        return "sens_default"
+    for v in SWEEPS[option]:
+        if sweep_point(option, v, dataset) == point:
+            return "sens_{}_{}".format(option, value_label(v))
+    return "sens_{}_{}".format(option, value_label(value))
+
+
+def existing(path):
+    """a file to read: the path, or the copy at the repository root (where uploaded results are kept) when the path has none"""
+    if os.path.exists(path):
+        return path
+    alt = os.path.join(ROOT, os.path.basename(path))
+    return os.path.relpath(alt) if os.path.exists(alt) else path
+
+
+def done_keys(path, fields):
+    return {tuple(r.get(f, "") for f in fields) for r in read_rows(path)}
+
+
+class Plan:
+    def __init__(self, opts):
+        self.o = opts
+        self.jobs = []                                                  # (name, command, log file)
+
+    def add(self, experiment, name, cmd, log_name):
+        log = os.path.join(ROOT, "logs", experiment, log_name + ".log")
+        self.jobs.append((name, cmd, log))
+
+    def run_py(self, dataset, horizon, extra):
+        o = self.o
+        cmd = [sys.executable, "-u", "run.py", "--dataset", dataset, "--pred_len", str(horizon), "--device", o.device]
+        return cmd + (["--data_dir", o.data_dir] if o.data_dir else []) + extra + shlex.split(o.extra)
+
+    def script(self, name, extra):
+        o = self.o
+        return [sys.executable, "-u", os.path.join("scripts", name)] + extra + (["--data_dir", o.data_dir] if o.data_dir else [])
+
+    def ablation(self):
+        o = self.o
+        done = done_keys(o.ablation_file, ("des", "dataset", "pred_len", "seed"))
+        for v in o.variants:
+            if v in IN_V4:
+                print("variant {}: ran with the configuration (label {} of results_gpu_v4.tsv), not run again".format(v, IN_V4[v]))
+                continue
+            label = "abl_" + v
+            for ds in o.datasets or ALL:
+                for h in horizons(ds):
+                    if (label, ds, str(h), "2021") not in done:
+                        cmd = self.run_py(ds, h, ["--des", label, "--result_file", o.ablation_file] + ABLATION[v][0])
+                        self.add("ablation", "{} {} {}".format(label, ds, h), cmd, "{}_{}_{}".format(label, ds, h))
+
+    def sensitivity(self):
+        o = self.o
+        done = done_keys(o.sensitivity_file, ("des", "dataset", "pred_len", "seed"))
+        params = list(SWEEPS) if o.params == ["all"] else o.params
+        h = SENSITIVITY_HORIZON
+        for ds in o.datasets or SENSITIVITY_DATASETS:
+            points = {"sens_default": {}}
+            for option in params:
+                for value in SWEEPS[option]:
+                    label = sweep_label(option, value, ds)
+                    points.setdefault(label, sweep_point(option, value, ds))
+            for label, point in points.items():
+                for seed in o.seeds:
+                    if (label, ds, str(h), str(seed)) in done:
+                        continue
+                    extra = ["--des", label, "--result_file", o.sensitivity_file, "--seed", str(seed)]
+                    for key, value in sorted(point.items()):
+                        extra += ["--" + key, str(value)]
+                    self.add("sensitivity", "{} {} s{}".format(label, ds, seed), self.run_py(ds, h, extra), "{}_{}_s{}".format(label, ds, seed))
+
+    def robustness(self):
+        from robustness_check import LEVELS, MODES                       # noqa: E402
+        from shrink_check import finished                                # noqa: E402
+        o = self.o
+        done = done_keys(o.robustness_file, ("label", "dataset", "pred_len", "mode", "level", "seed", "batch"))
+        for label in o.labels:
+            path = existing(o.ablation_file if label.startswith("abl_") else o.base_file)
+            if not os.path.exists(path):
+                raise SystemExit("{}: no {} (the trained runs; --base_file, --ablation_file)".format(label, path))
+            runs = finished(path, label)
+            for ds in o.datasets or ALL:
+                settings = [h for d, h in runs if d == ds]
+                if not settings:
+                    continue
+                need = [(label, ds, str(h), m, value_label(float(v)), "2021", "64") for h in settings for m in MODES for v in LEVELS[m]]
+                if all(k in done for k in need):
+                    continue
+                cmd = self.script("robustness_check.py", ["--file", path, "--des", label, "--dataset", ds, "--device", o.device,
+                                                          "--out", o.robustness_file])
+                self.add("robustness", "{} {}".format(label, ds), cmd, "{}_{}".format(label, ds))
+
+    def efficiency(self):
+        o = self.o
+        done = {k for k in done_keys(o.efficiency_file, ("label", "dataset", "pred_len", "n_vars", "batch_size", "status"))
+                if k[-1] in ("ok", "oom")}
+        done = {k[:-1] for k in done}
+        out = ["--device", o.device, "--out", o.efficiency_file]
+        extra = shlex.split(o.extra)
+        for ds, h in EFFICIENCY_PROTOCOL:
+            if not o.datasets or ds in o.datasets:
+                if ("dltnet", ds, str(h), str(n_vars(ds)), "16") not in done:
+                    cmd = self.script("efficiency.py", ["--dataset", ds, "--pred_len", str(h), "--fit", "1"] + out)
+                    self.add("efficiency", "dltnet {} {} (batch 16, trained)".format(ds, h), cmd + ["--"] + EFFICIENCY_PROTOCOL_ARGS + extra,
+                             "dltnet_{}_{}_b16".format(ds, h))
+        for ds, h in EFFICIENCY_SCALING:
+            if o.datasets and ds not in o.datasets:
+                continue
+            for variant in EFFICIENCY_VARIANTS:
+                for n in EFFICIENCY_VARS:
+                    c = n or n_vars(ds)
+                    if (variant, ds, str(h), str(c), "32") not in done:
+                        cmd = self.script("efficiency.py", ["--dataset", ds, "--pred_len", str(h), "--variant", variant, "--n_vars", str(n)] + out)
+                        cmd += ["--"] + extra if extra else []
+                        self.add("efficiency", "{} {} {} C={}".format(variant, ds, h, c), cmd, "{}_{}_{}_C{}".format(variant, ds, h, c))
+
+    def analysis(self):
+        o = self.o
+        base = existing(o.base_file)
+        if not os.path.exists(base):
+            raise SystemExit("no {} (the runs v4 and their checkpoints; --base_file)".format(o.base_file))
+        kappa_file = os.path.join("results", "kappa_v4.tsv")
+        if not read_rows(kappa_file):
+            cmd = self.script("shrink_check.py", ["--file", base, "--des", "v4", "--kappa"] + [str(k) for k in KAPPAS]
+                              + ["--device", o.device, "--out", kappa_file])
+            self.add("analysis", "kappa v4", cmd, "kappa_v4")
+        attention_file = os.path.join("results", "attention_v4.tsv")
+        if not read_rows(attention_file):
+            cmd = self.script("attention_check.py", ["--file", base, "--des", "v4", "--device", o.device, "--out", attention_file])
+            self.add("analysis", "attention v4", cmd, "attention_v4")
+
+    def seeds(self):
+        o = self.o
+        path = os.path.join("results", "results_gpu_v4_seeds.tsv")
+        done = done_keys(path, ("des", "dataset", "pred_len", "seed"))
+        for seed in o.seeds:
+            for ds in o.datasets or ALL:
+                for h in horizons(ds):
+                    if ("v4", ds, str(h), str(seed)) not in done:
+                        cmd = self.run_py(ds, h, ["--des", "v4", "--seed", str(seed), "--result_file", path])
+                        self.add("seeds", "v4 {} {} s{}".format(ds, h, seed), cmd, "v4_{}_{}_s{}".format(ds, h, seed))
+
+
+def run_pool(jobs, slots):
+    """runs the jobs, one per slot at a time (a slot: a GPU id, or None for the CPU); returns the names of the failed ones"""
+    queue, running, failed, finished_jobs = list(jobs), {}, [], 0
+
+    def stop(signum, frame):                                           # kill (SIGTERM) stops the jobs as Ctrl-C does
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        while queue or running:
+            for i, gpu in enumerate(slots):
+                if i in running or not queue:
+                    continue
+                name, cmd, log = queue.pop(0)
+                os.makedirs(os.path.dirname(log), exist_ok=True)
+                env = dict(os.environ)
+                if gpu is not None:
+                    env["CUDA_VISIBLE_DEVICES"] = str(gpu)
+                handle = open(log, "a")
+                handle.write("===== {} {}\n".format(time.strftime("%Y-%m-%d %H:%M:%S"), " ".join(shlex.quote(c) for c in cmd)))
+                handle.flush()
+                proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=handle, stderr=subprocess.STDOUT)
+                running[i] = (proc, name, handle, time.time())
+                print("[start] {}{}".format(name, "" if gpu is None else " (GPU {})".format(gpu)), flush=True)
+            time.sleep(2)
+            for i, (proc, name, handle, t0) in list(running.items()):
+                if proc.poll() is None:
+                    continue
+                handle.close()
+                del running[i]
+                finished_jobs += 1
+                status = "done" if proc.returncode == 0 else "FAILED (exit {}, log {})".format(proc.returncode, handle.name)
+                if proc.returncode:
+                    failed.append(name)
+                print("[{}/{}] {}: {} in {:.0f} s".format(finished_jobs, len(jobs), name, status, time.time() - t0), flush=True)
+    except KeyboardInterrupt:
+        for proc, name, handle, _ in running.values():
+            proc.terminate()
+            print("[stopped] {}".format(name))
+        raise
+    return failed
+
+
+def main():
+    parser = argparse.ArgumentParser(description="the experiments of the paper on a pool of GPUs")
+    parser.add_argument("experiment", choices=["ablation", "sensitivity", "robustness", "efficiency", "analysis", "seeds"])
+    parser.add_argument("--gpus", default="0", help="GPU ids, comma-separated")
+    parser.add_argument("--para", type=int, default=1, help="jobs per GPU at a time")
+    parser.add_argument("--device", default="cuda", choices=["cuda", "cpu"], help="cpu: --para jobs on the CPU, for tests")
+    parser.add_argument("--data_dir", default="", help="directory of the data (default: run.py's, ./data)")
+    parser.add_argument("--datasets", nargs="+", default=None, choices=ALL)
+    parser.add_argument("--variants", nargs="+", default=ABLATION_ORDER, choices=list(ABLATION), help="ablation variants")
+    parser.add_argument("--params", nargs="+", default=list(CORE_SWEEPS), choices=list(SWEEPS) + ["all"], help="sensitivity options")
+    parser.add_argument("--seeds", type=int, nargs="+", default=None, help="sensitivity: 2021; seeds: 2022 2023 2024 2025")
+    parser.add_argument("--labels", nargs="+", default=["v4"], help="robustness: labels of the trained runs")
+    parser.add_argument("--base_file", help="the runs of the configuration (default results/results_gpu_v4.tsv, else the copy at the root)")
+    parser.add_argument("--ablation_file", help="default results/results_gpu_v5.tsv")
+    parser.add_argument("--sensitivity_file", help="default results/sensitivity.tsv")
+    parser.add_argument("--robustness_file", help="default results/robustness.tsv")
+    parser.add_argument("--efficiency_file", help="default results/efficiency.tsv")
+    parser.add_argument("--extra", default="", help="more options of run.py for every training job, e.g. \"--train_epochs 1\" (tests)")
+    parser.add_argument("--dry_run", action="store_true", help="print the jobs, run none")
+    o = parser.parse_args()
+    here = os.path.abspath(os.getcwd())
+    for key, default in (("base_file", "results_gpu_v4.tsv"), ("ablation_file", "results_gpu_v5.tsv"), ("sensitivity_file", "sensitivity.tsv"),
+                         ("robustness_file", "robustness.tsv"), ("efficiency_file", "efficiency.tsv"), ("data_dir", None)):
+        value = getattr(o, key)
+        if value is None:                                              # the defaults lie in the repository
+            setattr(o, key, os.path.join("results", default) if default else "")
+        elif value and here != ROOT:                                   # a path given from elsewhere: from there
+            setattr(o, key, os.path.join(here, value))
+    os.chdir(ROOT)
+    if o.seeds is None:
+        o.seeds = [2022, 2023, 2024, 2025] if o.experiment == "seeds" else [2021]
+    plan = Plan(o)
+    getattr(plan, o.experiment)()
+    gpus = [g.strip() for g in o.gpus.split(",") if g.strip()]
+    if o.device == "cpu":
+        slots = [None] * max(1, o.para)
+    elif o.experiment == "efficiency":
+        slots = gpus[:1]
+    else:
+        slots = [g for g in gpus for _ in range(max(1, o.para))]
+    print("{}: {} jobs on {} slot(s){}".format(o.experiment, len(plan.jobs), len(slots), " (dry run)" if o.dry_run else ""))
+    if o.dry_run:
+        try:
+            for name, cmd, log in plan.jobs:
+                print("{}\n    {}\n    log: {}".format(name, " ".join(shlex.quote(c) for c in cmd), os.path.relpath(log, ROOT)))
+            sys.stdout.flush()
+        except BrokenPipeError:                                        # the list piped into head
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return
+    failed = run_pool(plan.jobs, slots)
+    print("{}: {} of {} jobs failed{}".format(o.experiment, len(failed), len(plan.jobs), ": " + ", ".join(failed) if failed else ""))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
