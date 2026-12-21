@@ -293,6 +293,16 @@ The anchor alone, by its validation MSE (no training; `python scripts/cycle_chec
 | 336 | 0.6031 | 0.5931 | -1.66% | 0.5899 | -2.19% | -0.54% |
 | 720 | 0.7300 | 0.7184 | -1.58% | 0.7154 | -1.99% | -0.41% |
 
+One epoch of training at 96 steps on the CPU (seed 2021, two threads, no checks inside the epoch: `--train_epochs 1
+--val_steps 0`), the defaults otherwise:
+
+| Run | Validation MSE of the anchor | Validation MSE after the epoch | Test MSE after the epoch |
+| --- | ---: | ---: | ---: |
+| As is | 0.4374 | 0.4210 | 0.1895 |
+| Both rules | 0.4251 | 0.3907 | 0.1627 |
+
+The full GPU run of `v4` at 96 steps ended at a validation MSE of 0.3905 (test 0.1635).
+
 <!-- weather-cpu -->
 
 On a GPU, the four settings of Weather with each rule, then the validation change against the defaults:
