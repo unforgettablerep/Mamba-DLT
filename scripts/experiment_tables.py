@@ -11,6 +11,7 @@ The files are those that scripts/experiments.py writes (results/ by default; --b
 results_gpu_v4.tsv at the repository root or under results/). A test MSE per dataset is the mean over its horizons, as
 in the main results; a change between two runs is the mean over the settings of the relative change, the rule by which
 the configuration was selected (validation decides, test is shown). Every file is read with the last row of a key.
+--without leaves datasets out of every table and its means: does a conclusion hang on one dataset?
 """
 import argparse
 import json
@@ -28,6 +29,7 @@ from experiments import (ABLATION, ABLATION_GROUPS, ALL, DEFAULTS, EFFICIENCY_PR
 from src.utils.results import read_rows  # noqa: E402
 
 DASH = "—"
+WITHOUT = set()                                                        # --without: datasets left out of every table and mean
 
 
 def base_path(path):
@@ -38,10 +40,15 @@ def base_path(path):
     return alt if os.path.exists(alt) else path
 
 
+def kept_rows(path):
+    """the rows of a TSV, those of the datasets of --without left out"""
+    return [r for r in read_rows(path) if r.get("dataset") not in WITHOUT]
+
+
 def last_rows(path, fields, keep=None):
     """{key: the last row with that key} of a TSV; key the tuple of fields"""
     out = {}
-    for r in read_rows(path):
+    for r in kept_rows(path):
         if keep is None or keep(r):
             out[tuple(r.get(f, "") for f in fields)] = r
     return out
@@ -49,7 +56,7 @@ def last_rows(path, fields, keep=None):
 
 def runs(path, label, seed="2021"):
     """{(dataset, pred_len): row} of a label and seed"""
-    return {(r["dataset"], int(r["pred_len"])): r for r in read_rows(path) if r.get("des") == label and r.get("seed", seed) == seed}
+    return {(r["dataset"], int(r["pred_len"])): r for r in kept_rows(path) if r.get("des") == label and r.get("seed", seed) == seed}
 
 
 def num(x):
@@ -334,7 +341,9 @@ def main():
     parser.add_argument("--files", nargs="+", default=[os.path.join(ROOT, "results", "results_gpu_v4.tsv"),
                                                        os.path.join(ROOT, "results", "results_gpu_v4_seeds.tsv")])
     parser.add_argument("--des", default="v4", help="seeds: the label")
+    parser.add_argument("--without", nargs="+", default=[], choices=ALL, help="datasets left out of the tables and their means")
     o = parser.parse_args()
+    WITHOUT.update(o.without)
     o.file = o.file or os.path.join(ROOT, "results", {"ablation": "results_gpu_v5.tsv", "sensitivity": "sensitivity.tsv",
                                                       "robustness": "robustness.tsv", "efficiency": "efficiency.tsv"}.get(o.table, ""))
     globals()[o.table](o)

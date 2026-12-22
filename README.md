@@ -326,6 +326,65 @@ to run again: the results of the other twelve datasets stay as they are, and of 
 jobs on Weather do (52 of the ablation, 17 of the sensitivity, 16 of the seeds, one each of the robustness and the
 efficiency, and the analysis). Until the decision, run those experiments on the other datasets (`--datasets`).
 
+The GPU runs (`results.zip`: `unzip results.zip` in a fresh clone puts the files into `results/`; seed 2021). Every
+change is against the column before it, as the rule compares them:
+
+| Horizon | Validation: as is | `sentinel` | Change | `clock` | Change | Test: as is | `sentinel` | Change | `clock` | Change |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 96 | 0.3905 | 0.3816 | -2.28% | 0.3758 | -1.54% | 0.1635 | 0.1599 | -2.17% | 0.1535 | -3.98% |
+| 192 | 0.4641 | 0.4598 | -0.94% | 0.4513 | -1.84% | 0.2138 | 0.2161 | +1.11% | 0.2034 | -5.90% |
+| 336 | 0.5541 | 0.5452 | -1.61% | 0.5389 | -1.14% | 0.2758 | 0.2775 | +0.60% | 0.2686 | -3.20% |
+| 720 | 0.6831 | 0.6763 | -0.99% | 0.6677 | -1.26% | 0.3644 | 0.3583 | -1.69% | 0.3487 | -2.69% |
+| Mean | | | -1.46% | | -1.45% | | | -0.54% | | -3.94% |
+
+- **Both rules pass.** Each lowers the validation MSE at all four horizons. Together they lower it by 2.88% on average
+  and the test MSE by 4.47%, at every horizon; the averages of Weather go from 0.2544 to 0.2435 (MSE) and from 0.2918
+  to 0.2778 (MAE).
+- **The test gain is the clock's.** Filling the -9999 alone leaves the test MSE about where it was, higher at 192 and
+  336 steps: two GPU runs of the third version with the same seed differ by 0.1% to 1.9% on Weather.
+- **False lags.** On the file as it is, seven of the eight neighbours of OT peak at lags of 5 to 42 steps; with the
+  -9999 filled, its eight neighbours all peak at lag 0. Of the 168 neighbour pairs of Weather, 159 stay.
+
+The rules are not the defaults yet: a paper that adopts them has to disclose it, and the Weather rows of the finished
+ablation variants would run again (1.5 hours on one RTX 4090 for the nine finished ones, `day` and `global` included).
+
+### Does Weather change the results of the other datasets?
+
+No. The defects stay in Weather's own rows:
+
+- **Training.** Every run is a process of its own. It reads one data file and computes the statistics, neighbours, cycle
+  and anchor from it. With both rules on, the inputs of the other twelve datasets are bitwise the same. ETTh1 and
+  Exchange at 96 steps were trained twice on the CPU: without the Weather file, and with it, right after a run on
+  Weather (its anchor alone) and with the rules on. Both end at the same checkpoint, bit for bit.
+- **The shared configuration** is the one path from Weather to the other datasets: it was chosen by means over 52
+  settings, four of them Weather's. Without those four, no decision changes and no ablation changes sign:
+
+| Comparison | Validation: 13 datasets | Without Weather | Test: 13 datasets | Without Weather |
+| --- | ---: | ---: | ---: | ---: |
+| FreDF's loss (`fredf` against `v3`; kept) | -0.23% | -0.17% | -0.97% | -0.76% |
+| The shrunk week and `--dn_shrink 15` (`v4` against `fredf`; kept) | -1.98% | -2.20% | -1.40% | -1.56% |
+| The daily cycle (`day` against `v4`; not kept) | +2.56% | +2.87% | +0.64% | +0.74% |
+| All variables (`global` against `v4`; not kept) | +0.39% | +0.42% | -0.05% | -0.18% |
+| (o) without the neighbours | +4.15% | +4.13% | +3.97% | +3.54% |
+| (p) without the lags | +0.35% | +0.24% | -0.19% | -0.52% |
+| (e) without the mixer | +3.44% | +3.68% | +4.14% | +4.28% |
+| (f) without the transfer | -0.73% | -0.89% | -1.38% | -1.57% |
+| (i) random neighbours | +0.17% | +0.20% | -0.11% | -0.08% |
+| (g) the mixer without the lags | -0.13% | -0.12% | -0.16% | -0.19% |
+| (h) the transfer at lag 0 | -0.67% | -0.74% | -1.58% | -1.66% |
+
+- Leaving Weather out moves a validation mean by 0.01 to 0.31 points. Of the thirteen datasets it is on average the
+  sixth or seventh most influential; PEMS03, PEMS07, PEMS08 or Exchange moves every one of these means most. `kappa` has
+  its lowest validation mean at 20 with Weather and without it, and 15 is within 0.02 points of that in both.
+- **The averages** over the datasets do change, because Weather is one of the two datasets where DLTNet trails most. In
+  the comparison of the paper (12 models) its mean rank by MSE is 4.31, without Weather 4.00, and with the `clock` rows
+  4.23; by MAE 4.23, 3.67 and 4.08.
+
+```bash
+python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new day --without Weather
+python scripts/experiment_tables.py ablation --without Weather      # also: kappa, robustness
+```
+
 ## Options
 
 `python run.py --help` lists every option. Besides those of the table above:
@@ -902,7 +961,8 @@ python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new global
 - **Cost.** The 52 settings of `v4` took 2.5 hours of training on one RTX 4090, validation included; `day` and `global`
   took 3.0 and 2.9 hours.
 
-`kappa` stays at 15: `scripts/shrink_check.py` was not part of the uploaded runs.
+`kappa` stays at 15. On the checkpoints of `v4` (`kappa_v4.tsv` in `results.zip`) the weights lower the validation MSE
+by 0.36% on average at 15 and by 0.37% at 20, the lowest of the seven values; the test MSE falls by 1.17% and 1.35%.
 
 ## The experiments of the paper
 
@@ -1289,7 +1349,7 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `scripts/download_data.sh` | fetch the datasets into `data/` |
 | `scripts/train.sh`, `scripts/train_all.sh` | one dataset at its horizons; every dataset |
 | `scripts/results_table.py` | the tables of `results/results.tsv` (`--readme`: into this file; `--file`, `--device`: other runs) |
-| `scripts/compare_runs.py` | two labels of a result file, setting by setting: the validation MSE first, then the test MSE |
+| `scripts/compare_runs.py` | two labels of a result file, setting by setting: the validation MSE first, then the test MSE (`--without` leaves datasets out) |
 | `scripts/band_change.py` | the change of the MSE that a run's corrections make, over the frequency bins of the horizon |
 | `scripts/compare_latest.py` | the test results against those reported for the latest models (look-back 96) |
 | `scripts/shrink_check.py` | the weights of `--dn_shrink` on finished runs, for several `kappa`, without training again |
@@ -1315,6 +1375,7 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `results_gpu.tsv`, `results_gpu_v3.tsv` | the GPU runs of the first and the third version |
 | `results_gpu_v3b.tsv` | GPU runs of the third version again (`v3`) and of the defaults before the current ones (`fredf`) |
 | `results_gpu_v4.tsv` | GPU runs of the current defaults (`v4`), the daily cycle (`day`) and all variables (`global`) |
+| `results.zip` | the files of `results/` after the first experiments of the paper: `results_gpu_v4.tsv` with the Weather runs `sentinel` and `clock`, seven ablation variants, the robustness and the analysis |
 
 ## Notes
 
