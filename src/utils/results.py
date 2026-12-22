@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 
+from src.data_provider.data_loader import RULED
+
 try:
     import fcntl
 except ImportError:                                  # Windows: rows are appended without a lock
@@ -61,3 +63,27 @@ def read_rows(path):
         return []
     with open(path, newline="") as f:
         return list(csv.DictReader(f, delimiter="\t"))
+
+
+YOUNGER = {"dn_global": 0, "fill_sentinel": 0, "clock_phase": 0}      # options younger than some rows, whose runs had them off
+
+
+def stored_args(row):
+    """the arguments of the run of a result row (its column args), the options younger than the row at the value of its run"""
+    return dict(YOUNGER, **json.loads(row.get("args") or "{}"))
+
+
+def superseded(row):
+    """True for a run on a file that the data rules change (Weather) without both rules: they became defaults after it, so
+    it is not a run of the configuration or of a variant of it any more. For rows with the column args"""
+    args = stored_args(row)
+    return row["dataset"] in RULED and not (int(args["fill_sentinel"]) and int(args["clock_phase"]))
+
+
+def same_run(mse, other):
+    """True when two test MSEs (numbers or cells of a TSV) are those of one run: scoring its checkpoint again repeats the
+    test MSE up to rounding, and another run of the setting does not"""
+    try:
+        return abs(float(mse) / float(other) - 1) < 1e-4
+    except (TypeError, ValueError, ZeroDivisionError):
+        return False

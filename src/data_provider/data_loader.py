@@ -9,7 +9,8 @@ reported on that scale. The files with time stamps (ETT, Weather, ECL, Traffic, 
 the iTransformer and S-Mamba code (timeF features at their default frequency h: hour of day, day of week, day of month,
 day of year, each scaled to [-0.5, 0.5]); Solar and PEMS have none, as there. The cycle of every dataset is one week
 of steps (cycle_steps), shrunk toward one day (day_steps) by the model's anchor, or with --cycle_week 0 one day: the
-same rule everywhere.
+same rule everywhere. Two rules, on by default, handle the defects of the Weather file and change no other file: the
+values -9999 are missing values (--fill_sentinel), and the phase of a row comes from its time stamp (--clock_phase).
 """
 import os
 import warnings
@@ -43,6 +44,7 @@ DATASETS = {
 
 
 SENTINEL = -9999.0             # the missing-value code of the Weather file (--fill_sentinel); no other benchmark file holds it
+RULED = ("Weather",)           # the files that the two data rules change (scripts/data_check.py finds no defect in the others)
 
 # minutes between two steps of every dataset (a property of its file)
 MINUTES = {"ETTh1": 60, "ETTh2": 60, "ETTm1": 15, "ETTm2": 15, "Weather": 10, "ECL": 60, "Traffic": 60, "Exchange": 1440,
@@ -116,28 +118,28 @@ def split_spans(rule, n, seq_len):
     return [(0, ends[0]), (ends[0] - seq_len, ends[1]), (ends[1] - seq_len, ends[2])]
 
 
-def fill_missing(values, train_end, what="missing values"):
+def fill_missing(values, train_end, note="WARNING: {} missing values filled from earlier rows"):
     """Missing values (NaN; the benchmark files have none) from earlier rows only: the last observation before them, and
-    before the first observation of a variable its mean over the training rows"""
+    before the first observation of a variable its mean over the training rows; prints note with their number"""
     missing = np.isnan(values)
     if not missing.any():
         return values
-    filled = pd.DataFrame(values).ffill().values
+    filled = pd.DataFrame(values).ffill().to_numpy(copy=True)           # a copy: pandas may hand out a read-only view
     lead = np.isnan(filled)
     if lead.any():
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             mean = np.nan_to_num(np.nanmean(values[:train_end], axis=0), nan=0.0)
         filled = np.where(lead, mean[None, :], filled)
-    print("WARNING: {} {} filled from earlier rows".format(int(missing.sum()), what))
+    print(note.format(int(missing.sum())))
     return filled
 
 
 class Windows(Dataset):
     """The forecast windows of one split: x the seq_len steps before a forecast, y its pred_len steps ([steps, variables]),
     m the time marks of the seq_len steps ([steps, marks]; no columns without time stamps), s the step of the first step
-    of x in the whole series, its phase in the cycle of the dataset: its row (offset + i), or with --clock_phase the
-    steps since the first time stamp (steps)."""
+    of x since the start of the series, its phase in the cycle of the dataset: the steps since the first time stamp
+    (steps, from --clock_phase), or without steps its row (offset + i)."""
 
     def __init__(self, values, seq_len, pred_len, marks=None, offset=0, steps=None):
         self.values = values                                   # float64 [rows, variables], standardised
@@ -171,9 +173,9 @@ def load_splits(args):
     values = fill_missing(values, spans[0][1])
     scaled = StandardScaler().fit(values[:spans[0][1]]).transform(values)
     sentinel = values == SENTINEL
-    if getattr(args, "fill_sentinel", 0) and sentinel.any():           # the statistics above keep them: the benchmark's scale
-        scaled = fill_missing(np.where(sentinel, np.nan, scaled), spans[0][1], "values -9999")
-    steps = read_steps(path, args.dataset, len(values)) if getattr(args, "clock_phase", 0) else np.arange(len(values))
+    if getattr(args, "fill_sentinel", 1) and sentinel.any():           # the statistics above keep them: the benchmark's scale
+        scaled = fill_missing(np.where(sentinel, np.nan, scaled), spans[0][1], "{} values -9999 filled from earlier rows (--fill_sentinel 1)")
+    steps = read_steps(path, args.dataset, len(values)) if getattr(args, "clock_phase", 1) else np.arange(len(values))
     args.enc_in = values.shape[1]
     week = bool(getattr(args, "cycle_week", 1))
     args.cycle_len = getattr(args, "cycle_len", 0) or cycle_steps(args.dataset, week)   # --cycle_len rebuilds a run made before

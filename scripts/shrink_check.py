@@ -4,6 +4,7 @@
     python scripts/shrink_check.py --file results_gpu_v3b.tsv --des fredf --kappa 5 10 20 --device cuda
     python scripts/shrink_check.py --file dev.tsv --des 'q8_*' --checkpoints dev/ckpt     a label pattern (fnmatch)
     python scripts/shrink_check.py --file results/results_gpu_v4.tsv --des v4 --kappa 5 10 15 20 30 50 --out results/kappa_v4.tsv
+    python scripts/shrink_check.py --file results/results_gpu_v4.tsv --des v4 --dataset Weather     only these datasets
 
 Reads the result rows of the label --des (the last row of every setting), rebuilds every run from the arguments in its
 row, loads its best checkpoint (from the run's --checkpoints, or from --checkpoints) and scores it on the validation and
@@ -18,7 +19,6 @@ lead-time shrinkage on the same checkpoints.
 import argparse
 import csv
 import fnmatch
-import json
 import os
 import sys
 import time
@@ -31,7 +31,7 @@ sys.path.insert(0, ROOT)
 from run import parse_args  # noqa: E402
 from src.data_provider.data_loader import make_loader  # noqa: E402
 from src.exp.exp_forecast import Experiment, checkpoint_name  # noqa: E402
-from src.utils.results import code_version, write_result  # noqa: E402
+from src.utils.results import code_version, stored_args, write_result  # noqa: E402
 
 COLUMNS = ("time", "label", "dataset", "seq_len", "pred_len", "kappa", "val_mse", "test_mse", "code")
 
@@ -49,10 +49,8 @@ def finished(path, pattern):
 def run_args(row, opts):
     """the arguments of a finished run, from its result row (options of run.py only), on --device"""
     known = vars(parse_args(["--dataset", row["dataset"]]))
-    stored = json.loads(row["args"])
-    stored.setdefault("dn_global", 0)                                  # a row from before --dn_global ran without it
     argv = []
-    for key, value in stored.items():
+    for key, value in stored_args(row).items():
         if key in known and value is not None:
             argv += ["--" + key, str(int(value) if isinstance(value, bool) else value)]
     args = parse_args(argv)
@@ -81,6 +79,7 @@ def main():
     parser = argparse.ArgumentParser(description="the lead-time weights of --dn_shrink on finished runs")
     parser.add_argument("--file", default=os.path.join(ROOT, "results", "results.tsv"))
     parser.add_argument("--des", required=True, help="label of the runs (fnmatch pattern)")
+    parser.add_argument("--dataset", nargs="+", default=None, help="only these datasets")
     parser.add_argument("--kappa", type=float, nargs="+", default=[5.0, 10.0, 20.0])
     parser.add_argument("--checkpoints", default="", help="directory of the checkpoints (default: the runs' own)")
     parser.add_argument("--data_dir", default="", help="directory of the data (default: the runs' own)")
@@ -90,6 +89,8 @@ def main():
     opts = parser.parse_args()
     code = code_version(ROOT)
     rows = finished(opts.file, opts.des)
+    if opts.dataset:
+        rows = {k: v for k, v in rows.items() if k[0] in opts.dataset}
     if not rows:
         raise SystemExit("no rows with --des '{}' in {}".format(opts.des, opts.file))
     kappas = [0.0] + sorted(opts.kappa)

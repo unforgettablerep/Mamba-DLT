@@ -11,7 +11,9 @@ The files are those that scripts/experiments.py writes (results/ by default; --b
 results_gpu_v4.tsv at the repository root or under results/). A test MSE per dataset is the mean over its horizons, as
 in the main results; a change between two runs is the mean over the settings of the relative change, the rule by which
 the configuration was selected (validation decides, test is shown). Every file is read with the last row of a key.
---without leaves datasets out of every table and its means: does a conclusion hang on one dataset?
+--without leaves datasets out of every table and its means: does a conclusion hang on one dataset? The data rules of
+run.py became defaults after the first runs, so the Weather results from before them are left out, and a line under the
+table says how many; a variant without a new Weather run is compared on the other 48 settings.
 """
 import argparse
 import json
@@ -26,10 +28,11 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from experiments import (ABLATION, ABLATION_GROUPS, ALL, DEFAULTS, EFFICIENCY_PROTOCOL, EFFICIENCY_SCALING, EFFICIENCY_VARIANTS,  # noqa: E402
                          IN_V4, SENSITIVITY_DATASETS, SWEEPS, horizons, n_vars, sweep_label, value_label)
-from src.utils.results import read_rows  # noqa: E402
+from src.utils.results import read_rows, same_run, superseded  # noqa: E402
 
 DASH = "—"
 WITHOUT = set()                                                        # --without: datasets left out of every table and mean
+OLD = []                                                               # (dataset, result) of the runs from before the data rules
 
 
 def base_path(path):
@@ -54,9 +57,38 @@ def last_rows(path, fields, keep=None):
     return out
 
 
-def runs(path, label, seed="2021"):
-    """{(dataset, pred_len): row} of a label and seed"""
+def last_runs(path, label, seed="2021"):
+    """{(dataset, pred_len): its last row} of a label and seed"""
     return {(r["dataset"], int(r["pred_len"])): r for r in kept_rows(path) if r.get("des") == label and r.get("seed", seed) == seed}
+
+
+def runs(path, label, seed="2021"):
+    """last_runs without the runs from before the data rules"""
+    last = last_runs(path, label, seed)
+    OLD.extend((ds, label) for (ds, _), r in last.items() if superseded(r))
+    return {k: r for k, r in last.items() if not superseded(r)}
+
+
+def of_today(rows, last, name, mse):
+    """the rows ({key: row}) that score the runs of today: left out are those of a setting whose last run (last, of last_runs)
+    is from before the data rules, or has another test MSE than the run that they scored (mse(row); None: the row does not
+    tell). The rows of a setting without a run stay"""
+    old = set()
+    for r in rows.values():
+        setting = (r["dataset"], int(r["pred_len"]))
+        run = last.get(setting)
+        if run and (superseded(run) or (mse(r) is not None and not same_run(mse(r), run["mse"]))):
+            old.add(setting)
+    OLD.extend((ds, name) for ds, _ in sorted(old))
+    return {k: r for k, r in rows.items() if (r["dataset"], int(r["pred_len"])) not in old}
+
+
+def kappa_rows(o):
+    """{(dataset, pred_len, kappa): row} of the curve of kappa on the checkpoints of the configuration; at its own kappa the
+    test MSE is that of the run"""
+    rows = last_rows(o.kappa_file, ("dataset", "pred_len", "kappa"), lambda r: r["label"] == o.base)
+    return of_today(rows, last_runs(base_path(o.base_file), o.base), "the curve of kappa",
+                    lambda r: r["test_mse"] if num(r["kappa"]) == DEFAULTS["dn_shrink"] else None)
 
 
 def num(x):
@@ -114,7 +146,7 @@ def ablation(o):
         var = runs(base_file if letter in IN_V4 else o.file, label)
         name = "({}) {}".format(letter, what)
         if not var and letter == "k":                                     # without training: kappa 0 on the checkpoints of v4
-            kap = last_rows(o.kappa_file, ("dataset", "pred_len", "kappa"), lambda r: r["label"] == o.base)
+            kap = kappa_rows(o)
             var = {(d, int(h)): {"mse": r["test_mse"], "val_mse": r["val_mse"]} for (d, h, k), r in kap.items() if num(k) == 0}
             ref = {(d, int(h)): {"mse": r["test_mse"], "val_mse": r["val_mse"]} for (d, h, k), r in kap.items()
                    if num(k) == DEFAULTS["dn_shrink"]}
@@ -189,6 +221,11 @@ def robustness(o):
     if not rows:
         raise SystemExit("no rows in {}".format(o.file))
     labels = o.labels or sorted({k[0] for k in rows})
+    today = {}
+    for label in labels:                                                   # the clean MSE of a row is the test MSE of its run
+        last = last_runs(o.ablation_file if label.startswith("abl_") else base_path(o.base_file), label)
+        today.update(of_today({k: r for k, r in rows.items() if k[0] == label}, last, "the robustness of " + label, lambda r: r["clean_mse"]))
+    rows = today
     modes = [m for m in ("noise", "missing", "outage", "delay") if any(k[3] == m for k in rows)]
     cases = [(m, lv) for m in modes for lv in sorted({num(k[4]) for k in rows if k[3] == m})]
 
@@ -299,7 +336,7 @@ def seeds(o):
 
 
 def kappa(o):
-    rows = last_rows(o.kappa_file, ("dataset", "pred_len", "kappa"), lambda r: r["label"] == o.base)
+    rows = kappa_rows(o)
     if not rows:
         raise SystemExit("no rows of label {} in {}".format(o.base, o.kappa_file))
     mse = {(d, int(h), num(k)): (num(r["val_mse"]), num(r["test_mse"])) for (d, h, k), r in rows.items()}
@@ -336,6 +373,7 @@ def main():
     parser.add_argument("--base_file", default=os.path.join(ROOT, "results", "results_gpu_v4.tsv"))
     parser.add_argument("--base", default="v4", help="label of the configuration")
     parser.add_argument("--kappa_file", default=os.path.join(ROOT, "results", "kappa_v4.tsv"))
+    parser.add_argument("--ablation_file", default=os.path.join(ROOT, "results", "results_gpu_v5.tsv"), help="robustness: the runs of abl_*")
     parser.add_argument("--labels", nargs="+", default=None, help="robustness: these labels only")
     parser.add_argument("--baselines", default="", help="efficiency: output/efficiency/results_by_dataset of the paperlib framework")
     parser.add_argument("--files", nargs="+", default=[os.path.join(ROOT, "results", "results_gpu_v4.tsv"),
@@ -347,6 +385,9 @@ def main():
     o.file = o.file or os.path.join(ROOT, "results", {"ablation": "results_gpu_v5.tsv", "sensitivity": "sensitivity.tsv",
                                                       "robustness": "robustness.tsv", "efficiency": "efficiency.tsv"}.get(o.table, ""))
     globals()[o.table](o)
+    for ds in dict.fromkeys(ds for ds, _ in OLD):
+        print("\nLeft out, {} from before the data rules (scripts/experiments.py computes them again): {}.".format(
+            ds, ", ".join(dict.fromkeys(name for d, name in OLD if d == ds))))
 
 
 if __name__ == "__main__":

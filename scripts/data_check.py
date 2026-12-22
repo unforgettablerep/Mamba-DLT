@@ -1,6 +1,6 @@
 """The defects of the benchmark files: repeated and missing time stamps, NaN, the missing-value code -9999 and where it
 lies, what it does to the training statistics of its variables, and the training windows that hold it. Nothing is
-trained; run.py handles the defects with --fill_sentinel and --clock_phase (README, The Weather file).
+trained; run.py handles the defects by default (--fill_sentinel, --clock_phase; README, The Weather file).
 
     python scripts/data_check.py                        every dataset, one line each, and the details of its defects
     python scripts/data_check.py --dataset Weather

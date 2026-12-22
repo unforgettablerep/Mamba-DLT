@@ -130,6 +130,8 @@ still differs between datasets follows from the data or from the benchmark, by o
   variables (`k = C - 1` on ETT and Exchange). The weights of `--dn_shrink` follow the rows of the training split.
 - **The benchmark** fixes the splits and the horizons (12 to 96 steps on PEMS, 96 to 720 elsewhere), as in the
   iTransformer and S-Mamba loaders, so that the results compare with the published ones.
+- **The data rules** (`--fill_sentinel 1 --clock_phase 1`) treat a missing value and a missing time stamp the same way in
+  every file; only Weather has any ([The Weather file](#the-weather-file)).
 
 The warm-up and the checks inside an epoch keep the corrections from overshooting on the small datasets. There the
 anchor is already a strong forecaster, and one epoch at the full rate took the corrections past their best: on ETTh2 at
@@ -176,7 +178,9 @@ python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base "" --new
 `results_gpu.tsv`, `results_gpu_v3.tsv` and `results_gpu_v3b.tsv` at the repository root hold the GPU runs of the
 first version, of the third, and of the third again (`--des v3`) next to the defaults before the current ones
 (`--des fredf`); `results_gpu_v4.tsv` those of the current defaults (`--des v4`), of the daily cycle (`--des day`) and
-of the attention over all variables (`--des global`).
+of the attention over all variables (`--des global`). Of a setting with several rows the last one counts: on Weather the
+last rows of `v4` are the runs with the two data rules, defaults since 22 December 2026, and every other Weather row in
+these files is a run on the file as it is ([The Weather file](#the-weather-file)).
 
 ## Normalisation
 
@@ -235,11 +239,12 @@ second version had reached 0.187 with RevIN (test MSE 0.189).
   take their look-back from the split before; on PEMS they lie inside each split. Every window is used: training
   drops only the last incomplete batch.
 - **Scaling.** Values are standardised per variable with the statistics of the training split. MSE and MAE are reported
-  on that scale. On Weather those statistics include 81 values -9999 ([The Weather file](#the-weather-file)).
+  on that scale. On Weather those statistics include 81 values -9999, which are then filled with the last value before
+  them (`--fill_sentinel 1`; [The Weather file](#the-weather-file)).
 - **PEMS.** The PEMS files give traffic flow, feature 0 of the `.npz` files.
-- **Phase.** Every window carries the step of its first row in the whole series: its row number, or with
-  `--clock_phase 1` the steps since the first time stamp, which differ from the row numbers on Weather only. Its
-  remainder modulo `W` is the phase of the window in the cycle.
+- **Phase.** Every window carries the step of its first row since the first time stamp of the series
+  (`--clock_phase 1`; the row number on Solar and PEMS, which have no time stamps). It differs from the row number on
+  Weather only. Its remainder modulo `W` is the phase of the window in the cycle.
 - **Time marks.** The files with time stamps (ETT, Weather, ECL, Traffic, Exchange) also give the time marks of the
   iTransformer and S-Mamba code (hour of day, day of week, day of month, day of year, in [-0.5, 0.5]). The mixer uses
   them only with `--dn_marks 1`.
@@ -271,22 +276,26 @@ What they do:
   the clock, so the training cycle mixes two phases of the day (52% of its rows on the clock, 42% eight steps behind),
   and validation and test read it eight steps behind.
 
-Two rules handle them. Both are off by default, so that every result in this file is that of the file as it is:
+Two rules handle them. Both have been defaults since 22 December 2026, when the GPU runs below had decided:
 
 - `--fill_sentinel 1`: the values -9999 are missing values. The standardisation keeps the benchmark's statistics, -9999
   included, so that the errors stay on the scale of the published results; the -9999 are then replaced by the last value
   before them. Only training windows change: validation and test hold none.
 - `--clock_phase 1`: the phase of a row comes from its time stamp.
 
+`--fill_sentinel 0 --clock_phase 0` gives the file as it is. All results on Weather in this README are from such runs, but
+those marked with the rules in this section and the table of [Against the latest models](#against-the-latest-models).
+
 They are rules for every file, not switches per dataset: on the other twelve files they change nothing (ETTh1 at 96
-steps, one epoch on the CPU: test MSE 0.37467408 with them and without). They change the training data of DLTNet, not
-the test windows or the scale of the errors; a paper that adopts them has to say so, since the published baselines
-trained on the file as it is.
+steps, one epoch on the CPU: test MSE 0.37467408 with them and without). They change the training data of DLTNet and the
+phase that it reads, at test time too, but no value of a test window and not the scale of the errors. The standard
+loaders, and as far as we know those of the published baselines, read the file as it is, so the paper states the rules
+and what they change (its Appendix A).
 
 The anchor alone, by its validation MSE (no training; `python scripts/cycle_check.py --dataset Weather --pred_len 96 192
-336 720 --fill_sentinel 1 --clock_phase 1`, and the same without the options):
+336 720`, before it with `--clock_phase 0`, and as is with `--fill_sentinel 0` too):
 
-| Horizon | As is (`v4`) | `--fill_sentinel 1` | Change | Both rules | Change | Change of `--clock_phase 1` |
+| Horizon | As is | `--fill_sentinel 1` | Change | Both rules | Change | Change of `--clock_phase 1` |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 96 | 0.4374 | 0.4288 | -1.96% | 0.4251 | -2.80% | -0.86% |
 | 192 | 0.5135 | 0.5062 | -1.42% | 0.5028 | -2.09% | -0.68% |
@@ -308,26 +317,23 @@ Trained to the end on the CPU, the defaults otherwise (checks every 50 steps, ea
 | As is | 0.4374 | 0.3891 | | 0.1637 | |
 | Both rules | 0.4251 | 0.3758 | -3.43% | 0.1527 | -6.71% |
 
-The full GPU run of `v4` at 96 steps ended at a validation MSE of 0.3905 (test 0.1635), next to the CPU run as is.
+The full GPU run as is ended at a validation MSE of 0.3905 at 96 steps (test 0.1635), next to the CPU run.
 
-On a GPU, the four settings of Weather with each rule, then the validation change against the defaults:
+The decision used the four settings of Weather on a GPU: as the file is (`v4` then), with the first rule (`sentinel`) and
+with both (`clock`). With today's defaults these are:
 
 ```bash
-R="--device cuda --result_file results/results_gpu_v4.tsv"
-ARGS="$R --des sentinel --fill_sentinel 1" bash scripts/train.sh Weather
-ARGS="$R --des clock --fill_sentinel 1 --clock_phase 1" bash scripts/train.sh Weather
-python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new sentinel
-python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base sentinel --new clock
+R="--device cuda --result_file results/weather_rules.tsv"
+ARGS="$R --des as_is --fill_sentinel 0 --clock_phase 0" bash scripts/train.sh Weather
+ARGS="$R --des sentinel --clock_phase 0" bash scripts/train.sh Weather
+ARGS="$R --des clock" bash scripts/train.sh Weather
+python scripts/compare_runs.py --file results/weather_rules.tsv --base as_is --new sentinel
+python scripts/compare_runs.py --file results/weather_rules.tsv --base sentinel --new clock
 ```
 
-A rule is kept if it lowers the mean of the relative changes of the validation MSE over the four settings (on the other
-48 it changes nothing). A kept rule becomes a default, and its rows replace the Weather rows of `v4`. Nothing else has
-to run again: the results of the other twelve datasets stay as they are, and of the experiments of the paper only the
-jobs on Weather do (52 of the ablation, 17 of the sensitivity, 16 of the seeds, one each of the robustness and the
-efficiency, and the analysis). Until the decision, run those experiments on the other datasets (`--datasets`).
-
-The GPU runs (`results.zip`: `unzip results.zip` in a fresh clone puts the files into `results/`; seed 2021). Every
-change is against the column before it, as the rule compares them:
+A rule was to be kept if it lowered the mean of the relative changes of the validation MSE over the four settings (on the
+other 48 it changes nothing). The runs (`results.zip`: `unzip results.zip` in a fresh clone puts the files into
+`results/`; seed 2021), every change against the column before it, as the rule compares them:
 
 | Horizon | Validation: as is | `sentinel` | Change | `clock` | Change | Test: as is | `sentinel` | Change | `clock` | Change |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -345,8 +351,10 @@ change is against the column before it, as the rule compares them:
 - **False lags.** On the file as it is, seven of the eight neighbours of OT peak at lags of 5 to 42 steps; with the
   -9999 filled, its eight neighbours all peak at lag 0. Of the 168 neighbour pairs of Weather, 159 stay.
 
-The rules are not the defaults yet: a paper that adopts them has to disclose it, and the Weather rows of the finished
-ablation variants would run again (1.5 hours on one RTX 4090 for the nine finished ones, `day` and `global` included).
+So both rules are defaults, and the `clock` runs are the Weather runs of the configuration: `results_gpu_v4.tsv` holds them
+again as its last rows of `v4`, and `scripts/experiments.py` adds these rows to a `results/results_gpu_v4.tsv` that lacks
+them. Nothing has to run again on the other twelve datasets. On Weather the runs from before the rules do not count any
+more: [What is left to run](#what-is-left-to-run) has the jobs.
 
 ### Does Weather change the results of the other datasets?
 
@@ -377,10 +385,13 @@ No. The defects stay in Weather's own rows:
   sixth or seventh most influential; PEMS03, PEMS07, PEMS08 or Exchange moves every one of these means most. `kappa` has
   its lowest validation mean at 20 with Weather and without it, and 15 is within 0.02 points of that in both.
 - **The averages** over the datasets do change, because Weather is one of the two datasets where DLTNet trails most. In
-  the comparison of the paper (12 models) its mean rank by MSE is 4.31, without Weather 4.00, and with the `clock` rows
-  4.23; by MAE 4.23, 3.67 and 4.08.
+  the comparison of the paper (12 models) its mean rank by MSE was 4.31, without Weather 4.00, and is 4.23 with the data
+  rules; by MAE 4.23, 3.67 and 4.08.
+
+The runs of this table had Weather as the file is, which `--as_is` compares:
 
 ```bash
+python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new day --as_is               # 13 datasets
 python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new day --without Weather
 python scripts/experiment_tables.py ablation --without Weather      # also: kappa, robustness
 ```
@@ -398,8 +409,8 @@ python scripts/experiment_tables.py ablation --without Weather      # also: kapp
 | `--threads` | 0 | CPU threads of PyTorch (0: its default) |
 | `--test_batch_size` | 0 | test batch size (0: `--batch_size`) |
 | `--n_vars` | 0 | N > 0: only the first N variables of the dataset (the cost by the number of variables of `scripts/efficiency.py`) |
-| `--fill_sentinel` | 0 | 1: the values -9999 are missing, filled from the last value before them after the standardisation, whose statistics stay the benchmark's ([The Weather file](#the-weather-file); only Weather has them) |
-| `--clock_phase` | 0 | 1: the phase of a row in the cycle comes from its time stamp, not its row number (they differ on Weather only) |
+| `--fill_sentinel` | 1 | the values -9999 are missing, filled from the last value before them after the standardisation, whose statistics stay the benchmark's ([The Weather file](#the-weather-file); only Weather has them); 0: kept as values |
+| `--clock_phase` | 1 | the phase of a row in the cycle comes from its time stamp; 0: from its row number (they differ on Weather only) |
 | `--result_file` | `./results/results.tsv` | the TSV that gets one row per run |
 | `--des` | | free label of the run (result row and checkpoint name) |
 | `--dn_transfer` | `basis` | kernels: `basis` (lag kernels), `shift` (one tap at the CCF peak lag), `lag0` (lag 0 only), `none` (the base alone) |
@@ -468,12 +479,14 @@ Not finished yet: ETTm1, ETTm2, Weather, ECL, Traffic, Solar, PEMS07.
 
 `results_gpu_v4.tsv` at the repository root holds three GPU runs of all 52 settings, seed 2021, look-back 96 (code
 eaa137f): the defaults (`--des v4`), the daily cycle (`--des day`) and the attention over all variables
-(`--des global`); [The GPU runs of the defaults](#the-gpu-runs-of-the-defaults) has what they decided. The table gives
-the test MSE of the defaults averaged over the four horizons of every dataset (96 to 720 steps; PEMS 12 to 96), against
-the averages reported with the same look-back and horizons by TQNet and TimeFilter (ICML 2025), TimeMixer++ (ICLR 2025),
-OLinear (NeurIPS 2025), GTR (ICLR 2026) and PhaseOT (a preprint of December 2026). The lowest value and the rank are
-taken over the 19 published models of those papers' tables (`python scripts/compare_latest.py --file
-results_gpu_v4.tsv --des v4`; `--all` shows every model, `--metric mae` the MAE):
+(`--des global`); [The GPU runs of the defaults](#the-gpu-runs-of-the-defaults) has what they decided. It also holds the
+Weather runs of the two data rules (`sentinel`, `clock`; code 004ea82), and the `clock` rows again as the last rows of
+`v4`, so that Weather is scored here with the data rules, today's defaults. The table gives the test MSE of the defaults
+averaged over the four horizons of every dataset (96 to 720 steps; PEMS 12 to 96), against the averages reported with the
+same look-back and horizons by TQNet and TimeFilter (ICML 2025), TimeMixer++ (ICLR 2025), OLinear (NeurIPS 2025), GTR
+(ICLR 2026) and PhaseOT (a preprint of December 2026). The lowest value and the rank are taken over the 19 published
+models of those papers' tables (`python scripts/compare_latest.py --file results_gpu_v4.tsv --des v4`; `--all` shows
+every model, `--metric mae` the MAE):
 
 | Dataset | DLTNet | TQNet | TimeFilter | TimeMixer++ | OLinear | GTR | PhaseOT * | Lowest | Change | Rank |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
@@ -481,7 +494,7 @@ results_gpu_v4.tsv --des v4`; `--all` shows every model, `--metric mae` the MAE)
 | ETTh2 | 0.3757 | 0.378 | 0.364 | 0.339 | 0.367 | 0.372 | 0.3401 | 0.339 (TimeMixer++) | +10.8% | 12 of 20 |
 | ETTm1 | 0.3748 | 0.377 | 0.377 | 0.369 | 0.374 | 0.367 | 0.3574 | 0.367 (GTR) | +2.1% | 4 of 20 |
 | ETTm2 | 0.2753 | 0.277 | 0.272 | 0.269 | 0.270 | 0.268 | 0.269 | 0.266 (CycleNet) | +3.5% | 9 of 20 |
-| Weather | 0.2544 | 0.242 | 0.239 | 0.226 | 0.237 | 0.239 | 0.2433 | 0.226 (TimeMixer++) | +12.6% | 14 of 20 |
+| Weather | 0.2435 | 0.242 | 0.239 | 0.226 | 0.237 | 0.239 | 0.2433 | 0.226 (TimeMixer++) | +7.8% | 11 of 20 |
 | Exchange | 0.3641 |  |  | 0.357 | 0.355 |  |  | 0.333 (Fredformer) | +9.3% | 8 of 11 |
 | ECL | 0.1606 | 0.164 | 0.158 | 0.165 | 0.159 | 0.166 | 0.1658 | 0.158 (TimeFilter) | +1.7% | 3 of 20 |
 | Traffic | 0.4517 | 0.445 | 0.407 | 0.416 | 0.451 | 0.470 | 0.4572 | 0.407 (TimeFilter) | +11.0% | 10 of 20 |
@@ -501,9 +514,9 @@ older models) and [PhaseOT](https://arxiv.org/abs/2612.26795) (Table 1, also for
   MAE also on PEMS08 (0.1895 against OLinear's 0.194).
 - **Within 5%** on four: ECL (+1.7% against TimeFilter), ETTm1 (+2.1% against GTR), ETTm2 (+3.5% against CycleNet) and
   ETTh1 (+4.2% against TimeMixer++).
-- **Behind** on seven: PEMS08 (+5.6% against OLinear, second of 16), Solar (+6.0% against GTR), Exchange (+9.3% against
-  Fredformer), ETTh2 (+10.8% against TimeMixer++), Traffic (+11.0% against TimeFilter), Weather (+12.6% against
-  TimeMixer++) and PEMS03 (+15.7% against GTR).
+- **Behind** on seven: PEMS08 (+5.6% against OLinear, second of 16), Solar (+6.0% against GTR), Weather (+7.8% against
+  TimeMixer++; +12.6% before the data rules), Exchange (+9.3% against Fredformer), ETTh2 (+10.8% against TimeMixer++),
+  Traffic (+11.0% against TimeFilter) and PEMS03 (+15.7% against GTR).
 - **PEMS at 12 to 48 steps.** TimeFilter reports PEMS only at these horizons. Averaged over them, DLTNet scores 0.084,
   0.080, 0.065 and 0.097 on PEMS03, PEMS04, PEMS07 and PEMS08, against TimeFilter's 0.084, 0.083, 0.071 and 0.083.
 - **MAE** (`--metric mae`): lowest on PEMS04 (-2.0%), PEMS07 (-3.4%) and PEMS08 (-2.3%), 1% to 5% above the lowest on
@@ -513,7 +526,8 @@ older models) and [PhaseOT](https://arxiv.org/abs/2612.26795) (Table 1, also for
 - **Against the defaults before them** (the `fredf` rows of `results_gpu_v3b.tsv`: a daily cycle, 168 steps on ECL and
   Traffic and 1 on Exchange, and no lead-time weights), the mean test MSE of a dataset fell on Exchange (-26.8%),
   PEMS07 (-18.2%), ECL (-3.8%), PEMS08 (-1.9%), Traffic (-1.7%) and PEMS04 (-1.3%), and rose on PEMS03 (+3.4%), ETTm2
-  (+2.8%), ETTm1 (+2.2%), Solar (+1.8%), ETTh1 and ETTh2 (+1.1%) and Weather (+0.5%).
+  (+2.8%), ETTm1 (+2.2%), Solar (+1.8%), ETTh1 and ETTh2 (+1.1%) and Weather (+0.5% as the file is; with the data rules it
+  fell by 3.8%).
 
 What the comparison can and cannot say:
 
@@ -936,8 +950,10 @@ is for reference. The share is the median over the variables:
 
 ## The GPU runs of the defaults
 
-The batches planned here ran on all 52 settings (`results_gpu_v4.tsv`, code eaa137f). By the validation rule, the mean
-over the 52 settings of the relative change of the validation MSE:
+The batches planned here ran on all 52 settings (`results_gpu_v4.tsv`, code eaa137f), before the data rules became
+defaults: Weather is as the file is in every number of this section (`--as_is`), and without it no decision changes
+([Does Weather change the results](#does-weather-change-the-results-of-the-other-datasets)). By the validation rule, the
+mean over the 52 settings of the relative change of the validation MSE:
 
 | Batch | Against | Validation | Lower on | Test | Decision |
 | --- | --- | ---: | ---: | ---: | --- |
@@ -946,9 +962,9 @@ over the 52 settings of the relative change of the validation MSE:
 | `global`: `--dn_global 1` | `v4` | +0.39% | 20 of 52 | -0.05% | stays off |
 
 ```bash
-python scripts/compare_runs.py --file results_gpu_v4.tsv --new v4 --base_file results_gpu_v3b.tsv --base fredf
-python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new day
-python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new global
+python scripts/compare_runs.py --file results_gpu_v4.tsv --new v4 --base_file results_gpu_v3b.tsv --base fredf --as_is
+python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new day --as_is
+python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new global --as_is
 ```
 
 - **The week.** The daily cycle raises the validation MSE by 5% to 12% on ECL, Traffic, PEMS03 and PEMS07, where the
@@ -957,7 +973,8 @@ python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new global
 - **All variables.** The attention over all variables moves the validation MSE of every dataset by less than 2%; on the
   test split it lowers Traffic, ECL, Solar and Exchange by 1.1% to 2.0% and raises Weather by 1.5% and PEMS03 by 3.0%.
 - **The corrections.** The trained model lowers the validation MSE of its anchor by 7.7% over the 52 settings (on 49 of
-  them): most on Solar (17.8%) and PEMS07 (16.8%), least on ETTh1 (1.3%) and ETTh2 (0.1%).
+  them; 7.8% with the data rules, on the same 49): most on Solar (17.8%) and PEMS07 (16.8%), least on ETTh1 (1.3%) and
+  ETTh2 (0.1%).
 - **Cost.** The 52 settings of `v4` took 2.5 hours of training on one RTX 4090, validation included; `day` and `global`
   took 3.0 and 2.9 hours.
 
@@ -976,12 +993,11 @@ further: the ablation runs on all 52 settings of the main results and also remov
 whole, and the robustness tests add perturbations that hit the neighbours and their lags.
 
 ```bash
+python scripts/experiments.py ablation --gpus 0,1,2,3           # 15 variants, each on all 52 settings
+python scripts/experiments.py robustness --gpus 0 --labels v4 abl_o abl_p    # no training: perturbed test windows
 python scripts/experiments.py analysis --gpus 0                 # no training: the curve of kappa and the lag attention of v4
-python scripts/experiments.py robustness --gpus 0               # no training: v4 on perturbed test windows
-python scripts/experiments.py ablation --gpus 0,1,2,3           # 13 variants, each on all 52 settings
 python scripts/experiments.py sensitivity --gpus 0,1 --para 2   # 5 options, horizon 96, 5 datasets
 python scripts/experiments.py efficiency --gpus 0               # alone on its GPU
-python scripts/experiments.py robustness --gpus 0 --labels abl_o abl_p    # after the ablation: without the neighbours, without the lags
 python scripts/experiments.py seeds --gpus 0,1                  # optional: v4 with the seeds 2022 to 2025
 
 python scripts/experiment_tables.py ablation
@@ -994,30 +1010,48 @@ python scripts/experiment_tables.py seeds
 
 Every job is one process (`run.py` or a script of `scripts/`) on one GPU of `--gpus`, with `--para` jobs on a GPU at
 a time; its log goes to `logs/<experiment>/`. A job whose rows are in its result file already is skipped, so a stopped
-experiment resumes where it stopped (Ctrl-C or `kill` stops its running jobs too). The ablation rows of the earlier
-commands (`results/results_gpu_v5.tsv`, labels `abl_<letter>`) count as done. `--datasets`, `--variants`, `--params`,
-`--seeds` and `--labels` narrow an experiment, `--dry_run` prints its jobs without running them, and `--data_dir`
-points at the data. The runs of `v4` are read from `results/results_gpu_v4.tsv`, or from the copy at the repository
-root. Robustness and analysis load the checkpoints of the runs (`checkpoints/`), so they run on the machine that
-trained them.
+experiment resumes where it stopped (Ctrl-C or `kill` stops its running jobs too). A result on Weather from before the
+data rules does not count and is computed again; the results of the other datasets stand, since the rules do not change
+them. `--datasets`, `--variants`, `--params`, `--seeds` and `--labels` narrow an experiment, `--dry_run` prints its jobs
+without running them, and `--data_dir` points at the data. The runs of `v4` are read from
+`results/results_gpu_v4.tsv`, which starts as a copy of the file at the repository root where there is none. Robustness
+and analysis load the checkpoints of the runs (`checkpoints/`), so they run on the machine that trained them.
 
 | Experiment | Training | Result file | Label of the rows |
 | --- | --- | --- | --- |
-| `ablation` | 52 runs per variant (`v4`: 2.5 hours on one GPU) | `results/results_gpu_v5.tsv` | `abl_<letter>` |
-| `sensitivity` | one run per value and dataset (`v4` at 96 on the five: 9.3 minutes) | `results/sensitivity.tsv` | `sens_<option>_<value>`, `sens_default` |
+| `ablation` | 52 runs per variant (`v4`: 2.5 hours on one GPU) | `results/results_gpu_v5.tsv`; (c) and (j): `results/results_gpu_v4.tsv` | `abl_<letter>`; `day`, `global` |
+| `sensitivity` | one run per value and dataset (`v4` at 96 on the five: 9.0 minutes) | `results/sensitivity.tsv` | `sens_<option>_<value>`, `sens_default` |
 | `robustness` | none: the checkpoints of the label | `results/robustness.tsv` | the label of the runs |
 | `efficiency` | four runs at batch 16; the rest timing only | `results/efficiency.tsv` | the variant |
 | `analysis` | none: the checkpoints of `v4` | `results/kappa_v4.tsv`, `results/attention_v4.tsv` | `v4` |
 | `seeds` | 52 runs per seed | `results/results_gpu_v4_seeds.tsv` | `v4` |
+
+### What is left to run
+
+After the results of `results.zip` (22 December 2026) and the change of the defaults, on one RTX 4090:
+
+| Command | Jobs | What they are | GPU time |
+| --- | ---: | --- | --- |
+| `ablation` | 348 | 36 on Weather: (o), (p), (e), (f), (i), (j), (g), (h) and (c) under the data rules; 312: (m), (a), (b), (d), (l) and (n) on every setting | 1.5 hours for the 36; 2.4 to 3.2 hours per variant |
+| `robustness --labels v4 abl_o abl_p` | 3 | Weather, after the ablation has trained (o) and (p) on it | 2 minutes, no training |
+| `analysis` | 2 | Weather, on the `clock` checkpoints | minutes, no training |
+| `sensitivity` | 83 | nothing has run yet | about 3 hours |
+| `efficiency` | 36 | nothing has run yet | about 1 hour, alone on the GPU |
+| `seeds` (optional) | 208 | nothing has run yet | about 10 hours |
+
+The first two rows are from the time stamps of the finished runs (a variant with the mixer took 2.4 to 3.2 hours from
+its first to its last row). The sensitivity is estimated from the 9 minutes that `v4` trained at 96 steps on the five
+datasets, the seeds from `v4`'s 2.5 hours, and the efficiency from the seconds per epoch of `v4`; none of the three was
+measured. `--dry_run` lists the jobs that are left at any time.
 
 ### Ablation
 
 Every variant changes one part of the configuration (the options of `run.py` below, every other option at its default)
 and runs on all 52 settings. (o) and (p) take away each of the two contributions as a whole; the others take apart the
 neighbours, the lags, the anchor and the training. The launcher trains the variants in the order of the table, so the
-ones the paper needs most finish first. (c) and (j) ran with the configuration, and (k) needs no training: the analysis
-gives it as `kappa` 0 on the checkpoints of `v4` (`--variants k` trains it instead, with early stopping on the
-unshrunk validation MSE).
+ones the paper needs most finish first. (c) and (j) ran with the configuration, so their rows are in its file, and (k)
+needs no training: the analysis gives it as `kappa` 0 on the checkpoints of `v4` (`--variants k` trains it instead, with
+early stopping on the unshrunk validation MSE).
 
 | Variant | Options | What it removes or changes |
 | --- | --- | --- |
@@ -1040,7 +1074,8 @@ unshrunk validation MSE).
 
 `python scripts/experiment_tables.py ablation` gives the test MSE per dataset and, against `v4`, the mean relative
 change of the validation and of the test MSE over the settings both have, as in [The GPU runs of the
-defaults](#the-gpu-runs-of-the-defaults).
+defaults](#the-gpu-runs-of-the-defaults). It leaves the Weather runs from before the data rules out and says which, so a
+variant that has not run again on Weather is compared on the other 48 settings.
 
 ### Hyperparameter sensitivity
 
@@ -1117,9 +1152,9 @@ perturbation and its level, not by the label, so every label is scored on the sa
 itself, on the core token and on every lag bucket of its neighbours). `seeds` trains the configuration on all 52
 settings with the seeds 2022 to 2025, for the spread of the main results over seeds.
 
-Upload the result files under `results/` (`results_gpu_v5.tsv`, `sensitivity.tsv`, `robustness.tsv`,
-`efficiency.tsv`, `kappa_v4.tsv`, `attention_v4.tsv` and, if run, `results_gpu_v4_seeds.tsv`); any of them can come
-alone.
+Upload the result files under `results/` (`results_gpu_v4.tsv`, `results_gpu_v5.tsv`, `sensitivity.tsv`,
+`robustness.tsv`, `efficiency.tsv`, `kappa_v4.tsv`, `attention_v4.tsv` and, if run, `results_gpu_v4_seeds.tsv`); any of
+them can come alone.
 
 ## Why the model changed
 
@@ -1330,9 +1365,9 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 - **Training split.** `prepare` fits the anchor on `train_values` and assumes that its first row is step 0 of the
   series, the phase origin of `start`; a loader's `Windows` of the training split (`src/data_provider/data_loader.py`)
   can be passed instead and carries its offset.
-- **Phase.** `start` [batch] is the row of the first step of every window in the whole series (the loaders of
-  `src/data_provider/data_loader.py` give it); the cycle is read at `start mod cycle_len`. With `dn_cycle=0` it is not
-  needed.
+- **Phase.** `start` [batch] is the step of the first value of every window since the start of the series, by the clock: a
+  missing row counts (the loaders of `src/data_provider/data_loader.py` give it). The cycle is read at `start mod
+  cycle_len`. With `dn_cycle=0` it is not needed.
 - **Saved models.** The anchor, the neighbours, their lags and the number of training rows (for `dn_shrink`) are
   parameters and buffers of the model, so a saved `state_dict` carries them, and a loaded model needs no `prepare`.
   A checkpoint saved before `--dn_shrink` loads too, and needs `prepare` (or `model.n_train`) for the weights.
@@ -1349,7 +1384,7 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `scripts/download_data.sh` | fetch the datasets into `data/` |
 | `scripts/train.sh`, `scripts/train_all.sh` | one dataset at its horizons; every dataset |
 | `scripts/results_table.py` | the tables of `results/results.tsv` (`--readme`: into this file; `--file`, `--device`: other runs) |
-| `scripts/compare_runs.py` | two labels of a result file, setting by setting: the validation MSE first, then the test MSE (`--without` leaves datasets out) |
+| `scripts/compare_runs.py` | two labels of a result file, setting by setting: the validation MSE first, then the test MSE (`--without` leaves datasets out, `--as_is` takes the Weather runs from before the data rules) |
 | `scripts/band_change.py` | the change of the MSE that a run's corrections make, over the frequency bins of the horizon |
 | `scripts/compare_latest.py` | the test results against those reported for the latest models (look-back 96) |
 | `scripts/shrink_check.py` | the weights of `--dn_shrink` on finished runs, for several `kappa`, without training again |
@@ -1374,7 +1409,7 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `results/results.tsv` | one row per run |
 | `results_gpu.tsv`, `results_gpu_v3.tsv` | the GPU runs of the first and the third version |
 | `results_gpu_v3b.tsv` | GPU runs of the third version again (`v3`) and of the defaults before the current ones (`fredf`) |
-| `results_gpu_v4.tsv` | GPU runs of the current defaults (`v4`), the daily cycle (`day`) and all variables (`global`) |
+| `results_gpu_v4.tsv` | GPU runs of the current defaults (`v4`; on Weather its last rows are those of `clock`), the daily cycle (`day`), all variables (`global`) and Weather under the data rules (`sentinel`: the first, `clock`: both) |
 | `results.zip` | the files of `results/` after the first experiments of the paper: `results_gpu_v4.tsv` with the Weather runs `sentinel` and `clock`, seven ablation variants, the robustness and the analysis |
 
 ## Notes

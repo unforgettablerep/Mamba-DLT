@@ -2,12 +2,13 @@
 
     python scripts/band_change.py --dataset ETTh2 --pred_len 720 [the other run.py arguments of a finished run]
 
-Give the arguments of a finished run (with --dn_anchor probe, the default), its --des and --checkpoints included: the
-script reads the data, fits the anchor on the training split as the run did (the untrained model is the anchor's
-forecaster) and reads the run's best checkpoint. For the training (every fourth batch), validation and test windows it
-prints the MSE of the anchor and of the checkpoint and splits the change over the bins of the orthonormal DFT of the
-horizon (Parseval: the bins add up to the change): DC (bin 0, the mean of the correction over the horizon: a shift of
-the forecast's level), bins 1-2, 3-8, 9-32 and 33 and up, in % of the anchor's MSE. Writes nothing.
+Give the arguments of a finished run (with --dn_anchor probe, the default), its --des and --checkpoints included, and for
+a Weather run from before the data rules --fill_sentinel 0 --clock_phase 0: the script reads the data, fits the anchor on
+the training split as the run did (the untrained model is the anchor's forecaster) and reads the run's best checkpoint.
+For the training (every fourth batch), validation and test windows it prints the MSE of the anchor and of the checkpoint
+and splits the change over the bins of the orthonormal DFT of the horizon (Parseval: the bins add up to the change): DC
+(bin 0, the mean of the correction over the horizon: a shift of the forecast's level), bins 1-2, 3-8, 9-32 and 33 and up,
+in % of the anchor's MSE. Writes nothing.
 """
 import os
 import sys

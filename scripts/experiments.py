@@ -1,6 +1,6 @@
 """The experiments of the paper beyond the main results, each a list of jobs run on a pool of GPUs.
 
-    python scripts/experiments.py ablation --gpus 0,1,2,3             the 13 ablation variants, every dataset and horizon
+    python scripts/experiments.py ablation --gpus 0,1,2,3             the 15 ablation variants, every dataset and horizon
     python scripts/experiments.py sensitivity --gpus 0,1 --para 2     one hyperparameter at a time, horizon 96
     python scripts/experiments.py robustness --gpus 0                 perturbed test inputs on the trained runs (no training)
     python scripts/experiments.py efficiency --gpus 0                 the cost, one job at a time on one GPU
@@ -13,12 +13,16 @@ on a GPU at a time (efficiency: always one job, on the first GPU, so that nothin
 whose result is in its result file already is skipped, so a stopped experiment resumes where it stopped. Every job writes
 its log to logs/<experiment>/. scripts/experiment_tables.py turns the result files into tables.
 
+The two data rules of run.py (--fill_sentinel, --clock_phase) became defaults after the first runs. They change Weather
+only, so a Weather result from before them does not count as done and is computed again, and nothing else is. The runs
+`clock` of the base file, the configuration with both rules on, become the Weather runs of v4 (take_over).
+
 - ablation (--variants, default ABLATION_ORDER): one part of the configuration changed per variant (ABLATION; the
   paper's Table 2 and its appendix), every dataset (--datasets) at its four horizons; rows in --ablation_file with the
   label abl_<letter>. (o) and (p) take away each of the two contributions whole, the neighbours and their lags; the
   variants are trained in the order of the tables (ABLATION_GROUPS), so the ones the paper needs most finish first.
-  Variants c and j ran with the configuration (labels day and global of results_gpu_v4.tsv). Variant k, without the
-  lead-time shrinkage, needs no training: analysis gives it as kappa 0 on the checkpoints of v4 (--variants k trains
+  Variants c and j have their rows in --base_file, beside the configuration (labels day and global). Variant k, without
+  the lead-time shrinkage, needs no training: analysis gives it as kappa 0 on the checkpoints of v4 (--variants k trains
   the configuration with --dn_shrink 0 instead, whose early stopping then sees the unshrunk validation MSE).
 - sensitivity (--params, default the first five of SWEEPS): one option at a time at the values of SWEEPS, the others at
   the configuration, at horizon 96 on ETTh1, ETTm1, Weather, ECL and PEMS08 (--datasets), with --seeds (default 2021);
@@ -27,7 +31,7 @@ its log to logs/<experiment>/. scripts/experiment_tables.py turns the result fil
   L runs with L = T - 1 (the model needs L < T).
 - robustness (--labels, default v4): scripts/robustness_check.py on the trained runs of each label (abl_*: those of
   --ablation_file, the others: --base_file), every dataset, noise, missing values, sensor outages and clock delays at
-  four levels each; rows in --robustness_file.
+  four levels each; rows in --robustness_file. A dataset whose runs have to be trained again first is left out.
 - efficiency: scripts/efficiency.py. The protocol of the paperlib framework (batch 16, 10 epochs, seed 2023, trained and
   tested) on ETTm1 96, Weather 96, ECL 336 and PEMS08 12, the settings of its efficiency runs of the baselines; and, at
   batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first 100, 200 and 400 variables and all of them,
@@ -38,8 +42,10 @@ its log to logs/<experiment>/. scripts/experiment_tables.py turns the result fil
   results/results_gpu_v4_seeds.tsv: the spread over seeds of the main results.
 """
 import argparse
+import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -50,8 +56,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from run import parse_args  # noqa: E402
-from src.data_provider.data_loader import DATASETS  # noqa: E402
-from src.utils.results import read_rows  # noqa: E402
+from src.data_provider.data_loader import DATASETS, RULED  # noqa: E402
+from src.utils.results import read_rows, same_run, superseded, write_result  # noqa: E402
 
 ALL = list(DATASETS)
 ABLATION = {                                                           # letter: (options of run.py, what the variant changes)
@@ -73,9 +79,9 @@ ABLATION = {                                                           # letter:
     "p": (["--dn_mixer_lags", "0", "--dn_transfer", "lag0", "--lag_loss", "0"],
           "without the lags: the neighbours at lag 0 in the mixer and the transfer, no lag-aligned loss (g, h and m)"),
 }
-IN_V4 = {"c": "day", "j": "global"}                                    # variants run with the configuration (results_gpu_v4.tsv)
+IN_V4 = {"c": "day", "j": "global"}                                    # variants run with the configuration: labels in its file
 ABLATION_GROUPS = "o p e f i j g h m a b c d k l n".split()            # both contributions; the neighbours; the lags; the anchor; the rest
-ABLATION_ORDER = [v for v in ABLATION_GROUPS if v not in IN_V4 and v != "k"]   # trained by default, in this order (k: analysis)
+ABLATION_ORDER = [v for v in ABLATION_GROUPS if v != "k"]                # trained by default, in this order (k: analysis)
 SWEEPS = {                                                             # option of run.py: values (the configuration's among them)
     "dlt_k": (2, 4, 8, 16),
     "dlt_L": (12, 24, 48, 72),
@@ -143,13 +149,43 @@ def existing(path):
 
 
 def done_keys(path, fields):
-    return {tuple(r.get(f, "") for f in fields) for r in read_rows(path)}
+    """the keys of the finished runs of a result file; superseded runs (Weather without the data rules) do not count"""
+    rows = read_rows(path)
+    old = sum(superseded(r) for r in rows)
+    if old:
+        print("{}: {} rows of Weather from before the data rules do not count".format(path, old))
+    return {tuple(r.get(f, "") for f in fields) for r in rows if not superseded(r)}
+
+
+def take_over(path, dry_run, label="v4", runs="clock"):
+    """The runs `clock` are the configuration with both data rules on, trained before the rules became defaults. Appends
+    them to the file at path as the Weather runs of v4, once, where v4 has only superseded ones (of a setting the last row
+    counts); their args keep the label clock, which names their checkpoints. Returns the rows (dry_run: writes nothing)."""
+    last = {(r["des"], r["dataset"], r["pred_len"], r["seed"]): r for r in read_rows(path)}
+    taken = []
+    for (des, ds, h, seed), r in last.items():
+        old = last.get((label, ds, h, seed))
+        if des == runs and not superseded(r) and (old is None or superseded(old)):
+            taken.append(dict(r, des=label))
+            print("{} {}: the run {} (both data rules on) counts as {}".format(ds, h, runs, label))
+            if not dry_run:
+                write_result(path, dict(taken[-1], args=json.loads(r["args"])))
+    return taken
 
 
 class Plan:
-    def __init__(self, opts):
+    def __init__(self, opts, taken=()):
         self.o = opts
+        self.taken = {(r["dataset"], int(r["pred_len"])): r for r in taken}  # of take_over: in a dry run they are not in the file
         self.jobs = []                                                  # (name, command, log file)
+
+    def runs(self, label):
+        """(the result file of a label, {(dataset, pred_len): its last row})"""
+        from shrink_check import finished                                # noqa: E402
+        path = existing(self.o.ablation_file if label.startswith("abl_") else self.o.base_file)
+        if not os.path.exists(path):
+            raise SystemExit("{}: no {} (the trained runs; --base_file, --ablation_file)".format(label, path))
+        return path, {**finished(path, label), **{k: r for k, r in self.taken.items() if r["des"] == label}}
 
     def add(self, experiment, name, cmd, log_name):
         log = os.path.join(ROOT, "logs", experiment, log_name + ".log")
@@ -166,16 +202,14 @@ class Plan:
 
     def ablation(self):
         o = self.o
-        done = done_keys(o.ablation_file, ("des", "dataset", "pred_len", "seed"))
+        fields = ("des", "dataset", "pred_len", "seed")
+        done = done_keys(o.ablation_file, fields) | done_keys(existing(o.base_file), fields)
         for v in o.variants:
-            if v in IN_V4:
-                print("variant {}: ran with the configuration (label {} of results_gpu_v4.tsv), not run again".format(v, IN_V4[v]))
-                continue
-            label = "abl_" + v
+            path, label = (o.base_file, IN_V4[v]) if v in IN_V4 else (o.ablation_file, "abl_" + v)
             for ds in o.datasets or ALL:
                 for h in horizons(ds):
                     if (label, ds, str(h), "2021") not in done:
-                        cmd = self.run_py(ds, h, ["--des", label, "--result_file", o.ablation_file] + ABLATION[v][0])
+                        cmd = self.run_py(ds, h, ["--des", label, "--result_file", path] + ABLATION[v][0])
                         self.add("ablation", "{} {} {}".format(label, ds, h), cmd, "{}_{}_{}".format(label, ds, h))
 
     def sensitivity(self):
@@ -199,21 +233,17 @@ class Plan:
                     self.add("sensitivity", "{} {} s{}".format(label, ds, seed), self.run_py(ds, h, extra), "{}_{}_s{}".format(label, ds, seed))
 
     def robustness(self):
-        from robustness_check import LEVELS, MODES                       # noqa: E402
-        from shrink_check import finished                                # noqa: E402
+        from robustness_check import LEVELS, MODES, scored                # noqa: E402
         o = self.o
-        done = done_keys(o.robustness_file, ("label", "dataset", "pred_len", "mode", "level", "seed", "batch"))
         for label in o.labels:
-            path = existing(o.ablation_file if label.startswith("abl_") else o.base_file)
-            if not os.path.exists(path):
-                raise SystemExit("{}: no {} (the trained runs; --base_file, --ablation_file)".format(label, path))
-            runs = finished(path, label)
+            path, runs = self.runs(label)
+            done = scored(o.robustness_file, runs, 2021, 64)
             for ds in o.datasets or ALL:
                 settings = [h for d, h in runs if d == ds]
-                if not settings:
+                if any(superseded(runs[(ds, h)]) for h in settings):
+                    print("{} {}: its runs are from before the data rules; train them again first (ablation)".format(label, ds))
                     continue
-                need = [(label, ds, str(h), m, value_label(float(v)), "2021", "64") for h in settings for m in MODES for v in LEVELS[m]]
-                if all(k in done for k in need):
+                if all((label, ds, h, m, float(v)) in done for h in settings for m in MODES for v in LEVELS[m]):
                     continue
                 cmd = self.script("robustness_check.py", ["--file", path, "--des", label, "--dataset", ds, "--device", o.device,
                                                           "--out", o.robustness_file])
@@ -245,18 +275,23 @@ class Plan:
 
     def analysis(self):
         o = self.o
-        base = existing(o.base_file)
-        if not os.path.exists(base):
-            raise SystemExit("no {} (the runs v4 and their checkpoints; --base_file)".format(o.base_file))
-        kappa_file = os.path.join("results", "kappa_v4.tsv")
-        if not read_rows(kappa_file):
-            cmd = self.script("shrink_check.py", ["--file", base, "--des", "v4", "--kappa"] + [str(k) for k in KAPPAS]
-                              + ["--device", o.device, "--out", kappa_file])
-            self.add("analysis", "kappa v4", cmd, "kappa_v4")
-        attention_file = os.path.join("results", "attention_v4.tsv")
-        if not read_rows(attention_file):
-            cmd = self.script("attention_check.py", ["--file", base, "--des", "v4", "--device", o.device, "--out", attention_file])
-            self.add("analysis", "attention v4", cmd, "attention_v4")
+        path, runs = self.runs("v4")
+        runs = {k: r for k, r in runs.items() if k[0] in (o.datasets or ALL)}
+        for name, script, extra in (("kappa", "shrink_check.py", ["--kappa"] + [str(k) for k in KAPPAS]), ("attention", "attention_check.py", [])):
+            out = os.path.join("results", name + "_v4.tsv")
+            done = set()                                                # the settings whose rows score the runs of today
+            for r in read_rows(out):
+                run = runs.get((r["dataset"], int(r["pred_len"])))
+                if run and name == "kappa":                             # at the kappa of the run its test MSE is that of the run
+                    ok = float(r["kappa"]) == json.loads(run["args"])["dn_shrink"] and same_run(r["test_mse"], run["mse"])
+                elif run:                                               # a file from before the column test_mse: only Weather ran again
+                    ok = same_run(r["test_mse"], run["mse"]) if r.get("test_mse") else r["dataset"] not in RULED
+                if run and ok:
+                    done.add((r["dataset"], int(r["pred_len"])))
+            need = [d for d in ALL if any(k[0] == d and k not in done for k in runs)]
+            if need:
+                cmd = self.script(script, ["--file", path, "--des", "v4"] + extra + ["--dataset"] + need + ["--device", o.device, "--out", out])
+                self.add("analysis", "{} v4 {}".format(name, " ".join(need) if len(need) < len(ALL) else "(every dataset)"), cmd, name + "_v4")
 
     def seeds(self):
         o = self.o
@@ -344,7 +379,12 @@ def main():
     os.chdir(ROOT)
     if o.seeds is None:
         o.seeds = [2022, 2023, 2024, 2025] if o.experiment == "seeds" else [2021]
-    plan = Plan(o)
+    copy = existing(o.base_file)
+    if copy != o.base_file and not o.dry_run:                          # new rows of the base file go into results/, not into the copy
+        os.makedirs(os.path.dirname(o.base_file) or ".", exist_ok=True)
+        shutil.copyfile(copy, o.base_file)
+        print("{} starts as a copy of {}".format(o.base_file, copy))
+    plan = Plan(o, take_over(existing(o.base_file), o.dry_run))
     getattr(plan, o.experiment)()
     gpus = [g.strip() for g in o.gpus.split(",") if g.strip()]
     if o.device == "cpu":

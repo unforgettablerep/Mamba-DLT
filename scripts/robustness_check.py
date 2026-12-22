@@ -21,7 +21,8 @@ Each window draws its own perturbation. The draws come from generators seeded by
 mode and the level, not by the label, so that runs of different labels (DLTNet and its ablation variants) are scored on
 the same perturbed windows when --batch is the same. Prints one line per setting and mode; with --out appends one row
 per setting, mode and level (mode clean: the clean windows) to that tab-separated file, and skips the settings it holds
-already for the label.
+already for the run (the clean MSE of its rows is the test MSE of the run; rows of an earlier run of the setting do not
+count).
 """
 import argparse
 import os
@@ -39,7 +40,7 @@ from attention_check import run_args  # noqa: E402
 from shrink_check import finished  # noqa: E402
 from src.data_provider.data_loader import make_loader  # noqa: E402
 from src.exp.exp_forecast import Experiment, checkpoint_name  # noqa: E402
-from src.utils.results import code_version, read_rows, write_result  # noqa: E402
+from src.utils.results import code_version, read_rows, same_run, write_result  # noqa: E402
 
 MODES = ("noise", "missing", "outage", "delay")
 LEVELS = {"noise": (0.1, 0.2, 0.3, 0.5), "missing": (0.1, 0.2, 0.3, 0.5), "outage": (0.1, 0.2, 0.3, 0.5), "delay": (1, 2, 4, 8)}
@@ -110,6 +111,17 @@ def score(model, data, cases, device, batch, seed, dataset, pred_len):
     return {case: (v[0] / count, v[1] / count, v[2] / v[4] if v[4] else None, v[3] / v[4] if v[4] else None) for case, v in sums.items()}
 
 
+def scored(path, runs, seed, batch):
+    """{(label, dataset, pred_len, mode, level)} of the rows of the file at path that score the runs ({(dataset, pred_len):
+    result row}); a row of an earlier run of the setting is told by its clean MSE, which is not the test MSE of the run"""
+    out = set()
+    for r in read_rows(path):
+        run = runs.get((r["dataset"], int(r["pred_len"])))
+        if run and r["label"] == run["des"] and r["seed"] == str(seed) and r["batch"] == str(batch) and same_run(r["clean_mse"], run["mse"]):
+            out.add((r["label"], r["dataset"], int(r["pred_len"]), r["mode"], float(r["level"])))
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description="DLTNet on perturbed look-back windows (finished runs, no training)")
     parser.add_argument("--file", default=os.path.join(ROOT, "results", "results.tsv"))
@@ -132,11 +144,7 @@ def main():
     if not rows:
         raise SystemExit("no rows with --des '{}' in {}".format(opts.des, opts.file))
     cases = [(mode, float(level)) for mode in opts.modes for level in getattr(opts, mode)]
-    done = set()
-    if opts.out:
-        for r in read_rows(opts.out):
-            if r["seed"] == str(opts.seed) and r["batch"] == str(opts.batch):
-                done.add((r["label"], r["dataset"], int(r["pred_len"]), r["mode"], float(r["level"])))
+    done = scored(opts.out, rows, opts.seed, opts.batch) if opts.out else set()
     code = code_version(ROOT)
     for key in sorted(rows):
         row = rows[key]

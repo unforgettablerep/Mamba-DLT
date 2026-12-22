@@ -5,7 +5,7 @@ deviation that is kept.
 
     python scripts/cycle_check.py --dataset PEMS08 --pred_len 12 96
     python scripts/cycle_check.py --dataset all --out cycles.tsv     every dataset, at its shortest and longest horizon
-    python scripts/cycle_check.py --dataset Weather --fill_sentinel 1 --clock_phase 1      under the data rules of run.py
+    python scripts/cycle_check.py --dataset Weather --fill_sentinel 0 --clock_phase 0      without the data rules of run.py
 
 Reads the datasets under --data_dir as run.py does; prints one line per setting and, with --out, appends it to that
 tab-separated file. Takes seconds per setting on ETT and up to a few minutes on Traffic.
@@ -56,8 +56,8 @@ def main():
     parser.add_argument("--pred_len", type=int, nargs="*", default=[], help="horizons (default: the shortest and longest)")
     parser.add_argument("--data_dir", default=os.path.join(ROOT, "data"))
     parser.add_argument("--out", default="", help="append the rows to this tab-separated file")
-    parser.add_argument("--fill_sentinel", type=int, default=0, help="as in run.py")
-    parser.add_argument("--clock_phase", type=int, default=0, help="as in run.py")
+    parser.add_argument("--fill_sentinel", type=int, default=1, help="as in run.py")
+    parser.add_argument("--clock_phase", type=int, default=1, help="as in run.py")
     args = parser.parse_args()
     rules = ["--fill_sentinel", str(args.fill_sentinel), "--clock_phase", str(args.clock_phase)]
     names = list(DATASETS) if args.dataset == "all" else [args.dataset]
