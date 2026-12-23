@@ -1,13 +1,13 @@
 """DLTNet on perturbed look-back windows, on finished runs, without training again (zero-shot robustness).
 
-    python scripts/robustness_check.py --file results/results_gpu_v4.tsv --des v4 --device cuda --out results/robustness.tsv
-    python scripts/robustness_check.py --file results/results_gpu_v4.tsv --des v4 --dataset ETTm1 --modes noise --noise 0.1 0.3
-    python scripts/robustness_check.py --file results/results_gpu_v5.tsv --des abl_e --device cuda --out results/robustness.tsv
+    python scripts/robustness_check.py --file results/v6/main.tsv --des v6 --device cuda --out results/v6/robustness.tsv
+    python scripts/robustness_check.py --file results/v6/main.tsv --des v6 --dataset ETTm1 --modes noise --noise 0.1 0.3
+    python scripts/robustness_check.py --file results/v6/ablation.tsv --des no_neighbours --device cuda --out results/v6/robustness.tsv
 
 Reads the result rows of the label --des (the last row of every setting), rebuilds every run from the arguments in its
-row and loads its best checkpoint (as scripts/shrink_check.py does). Every window of the test split is then forecast from
-its clean look-back window and from the window perturbed in each --modes at each level; the targets stay clean, and the
-errors are measured on the standardised scale, as in training. The modes:
+row and loads its best checkpoint (src/exp/finished.py). Every window of the test split is then forecast from its clean
+look-back window and from the window perturbed in each --modes at each level; the targets stay clean, and the errors are
+measured on the standardised scale, as in training. The modes:
 - noise: Gaussian noise of standard deviation sigma added to every value (--noise; the protocol of the robustness runs
   of the paperlib framework, which train once on clean data and add the noise to the standardised test inputs);
 - missing: every value missing with probability p (--missing), filled with the last value observed before it in the
@@ -16,7 +16,8 @@ errors are measured on the standardised scale, as in training. The modes:
   mse_kept is the MSE over the variables that did not fail and clean_kept the MSE of the clean windows over the same
   values: a channel-independent model forecasts them as well as from clean windows (change_kept 0);
 - delay: the clock of every variable behind by d steps, d drawn uniformly from 0..s (--delay): its window shows the
-  values of d steps earlier (the first d steps repeat its first value), so the lags between the variables are off.
+  values of d steps earlier (the first d steps repeat its first value), so that a variable and its neighbours are out of
+  step.
 Each window draws its own perturbation. The draws come from generators seeded by --seed, the dataset, the horizon, the
 mode and the level, not by the label, so that runs of different labels (DLTNet and its ablation variants) are scored on
 the same perturbed windows when --batch is the same. Prints one line per setting and mode; with --out appends one row
@@ -34,13 +35,10 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
-from attention_check import run_args  # noqa: E402
-from shrink_check import finished  # noqa: E402
 from src.data_provider.data_loader import make_loader  # noqa: E402
-from src.exp.exp_forecast import Experiment, checkpoint_name  # noqa: E402
-from src.utils.results import code_version, read_rows, same_run, write_result  # noqa: E402
+from src.exp.finished import add_run_options, chosen_runs, load_run, run_args  # noqa: E402
+from src.utils.results import LABEL, code_version, read_rows, same_run, write_result  # noqa: E402
 
 MODES = ("noise", "missing", "outage", "delay")
 LEVELS = {"noise": (0.1, 0.2, 0.3, 0.5), "missing": (0.1, 0.2, 0.3, 0.5), "outage": (0.1, 0.2, 0.3, 0.5), "delay": (1, 2, 4, 8)}
@@ -124,25 +122,15 @@ def scored(path, runs, seed, batch):
 
 def main():
     parser = argparse.ArgumentParser(description="DLTNet on perturbed look-back windows (finished runs, no training)")
-    parser.add_argument("--file", default=os.path.join(ROOT, "results", "results.tsv"))
-    parser.add_argument("--des", required=True, help="label of the runs (fnmatch pattern)")
-    parser.add_argument("--dataset", nargs="+", default=None, help="only these datasets")
+    add_run_options(parser, os.path.join(ROOT, "results", LABEL, "main.tsv"))
     parser.add_argument("--modes", nargs="+", default=list(MODES), choices=MODES)
     for mode in MODES:
         parser.add_argument("--" + mode, type=float, nargs="+", default=list(LEVELS[mode]),
                             help="levels of {} (default {})".format(mode, " ".join("{:g}".format(v) for v in LEVELS[mode])))
     parser.add_argument("--seed", type=int, default=2021, help="seed of the perturbations")
-    parser.add_argument("--checkpoints", default="", help="directory of the checkpoints (default: the runs' own)")
-    parser.add_argument("--data_dir", default="", help="directory of the data (default: the runs' own)")
-    parser.add_argument("--device", default="auto")
-    parser.add_argument("--batch", type=int, default=64)
     parser.add_argument("--out", default="", help="TSV that gets the rows (appended)")
     opts = parser.parse_args()
-    rows = finished(opts.file, opts.des)
-    if opts.dataset:
-        rows = {k: v for k, v in rows.items() if k[0] in opts.dataset}
-    if not rows:
-        raise SystemExit("no rows with --des '{}' in {}".format(opts.des, opts.file))
+    rows = chosen_runs(opts)
     cases = [(mode, float(level)) for mode in opts.modes for level in getattr(opts, mode)]
     done = scored(opts.out, rows, opts.seed, opts.batch) if opts.out else set()
     code = code_version(ROOT)
@@ -153,11 +141,8 @@ def main():
             print("{} {} {}: in {} already".format(label, *key, opts.out))
             continue
         args = run_args(row, opts)
-        exp = Experiment(args)
-        model = exp.model
-        model.load_state_dict(torch.load(os.path.join(args.checkpoints, checkpoint_name(args)), map_location=exp.device))
-        model.eval()
-        res = score(model, exp.data["test"], cases, exp.device, opts.batch, opts.seed, key[0], key[1])
+        exp = load_run(args)
+        res = score(exp.model, exp.data["test"], cases, exp.device, opts.batch, opts.seed, key[0], key[1])
         clean = res[("clean", 0.0)]
         print("{} {} {}: clean test MSE {:.4f}".format(label, key[0], key[1], clean[0]))
         for mode in opts.modes:

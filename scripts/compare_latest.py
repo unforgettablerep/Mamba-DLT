@@ -1,15 +1,16 @@
 """DLTNet's test results against those reported for the latest forecasting models, look-back 96.
 
-    python scripts/compare_latest.py --file results_gpu_v3b.tsv --des fredf                  the test MSE
-    python scripts/compare_latest.py --file results_gpu_v3b.tsv --des fredf --metric mae
-    python scripts/compare_latest.py --file results_gpu_v3b.tsv --des fredf --all            every model of REPORTED
-    python scripts/compare_latest.py --file results_gpu_v3b.tsv --des fredf --preprints      PhaseOT in the ranks too
+    python scripts/compare_latest.py                  the test MSE of the configuration (results/v6/main.tsv, label v6)
+    python scripts/compare_latest.py --metric mae
+    python scripts/compare_latest.py --all            every model of REPORTED
+    python scripts/compare_latest.py --preprints      PhaseOT in the ranks too
+    python scripts/compare_latest.py --file results_gpu_v4.tsv --des v4      another file and label (the version with the lags)
 
-Reads the result rows as scripts/results_table.py does (seed 2021, joint training, the label --des, the last row of
-every setting; one device and one configuration) and averages the test MSE or MAE of every dataset over its four
-benchmark horizons (96 to 720 steps; PEMS 12 to 96). Prints a markdown table: DLTNet, the averages reported for the
-models of REPORTED over the same horizons with a look-back of 96 steps, the lowest of them, DLTNet's change against it
-and DLTNet's rank; then how many datasets fall into each range of the change. Writes nothing.
+Reads the result rows as scripts/results_table.py does (seed 2021, the label --des, the last row of every setting; one
+device and one configuration) and averages the test MSE or MAE of every dataset over its four benchmark horizons (96 to
+720 steps; PEMS 12 to 96). Prints a markdown table: DLTNet, the averages reported for the models of REPORTED over the
+same horizons with a look-back of 96 steps, the lowest of them, DLTNet's change against it and DLTNet's rank; then how
+many datasets fall into each range of the change. Writes nothing.
 
 The reported numbers are copied from the tables named in REPORTED; none was rerun here. The papers search the
 learning rate, the width or the batch size per dataset or per group of datasets, and some train with other losses
@@ -18,10 +19,9 @@ DLTNet defaults differ by 2.0% per setting on the test split on average (results
 results_gpu_v3b.tsv). Preprints are shown but left out of the lowest value and the rank unless --preprints is given.
 """
 import argparse
-import os
 import sys
 
-from results_table import DATASETS, ROOT, describe, load
+from results_table import DATASETS, LABEL, MAIN, describe, label_of, load
 
 GTR = "GTR (arXiv 2602.10847), Tables 1 and 2"
 OLINEAR = "OLinear (arXiv 2505.08550v2), Table 15"
@@ -106,14 +106,15 @@ SHOWN = ("TQNet", "TimeFilter", "TimeMixer++", "OLinear", "GTR", "PhaseOT")     
 
 def main():
     parser = argparse.ArgumentParser(description="DLTNet against the latest models")
-    parser.add_argument("--file", default=os.path.join(ROOT, "results", "results.tsv"))
-    parser.add_argument("--des", default="", help="the label of the runs")
+    parser.add_argument("--file", default=MAIN)
+    parser.add_argument("--des", default=None, help="label of the runs (default: {} in the default file, none in another)".format(LABEL))
     parser.add_argument("--device", default="", help="only the runs on this device (cpu, cuda); needed when the file holds both")
     parser.add_argument("--metric", default="mse", choices=("mse", "mae"))
     parser.add_argument("--all", action="store_true", help="a column for every model of REPORTED")
     parser.add_argument("--preprints", action="store_true", help="count preprints in the lowest value and the rank")
     args = parser.parse_args()
-    results, devices, configs = load(args.file, 2021, "joint", args.des, args.device)
+    args.des = label_of(args.file, args.des)
+    results, devices, configs = load(args.file, 2021, args.des, args.device)
     if not results:
         sys.exit("{} has no rows of seed 2021 with --des '{}'".format(args.file, args.des))
     if len(devices) > 1 or len(configs) > 1:

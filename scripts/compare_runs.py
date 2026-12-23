@@ -1,18 +1,18 @@
 """Compare two labels of a result file setting by setting, on the validation split first.
 
-    python scripts/compare_runs.py --file results/results_gpu_v3b.tsv --base v3 --new fredf
-    python scripts/compare_runs.py --file results/results_gpu_v4.tsv --new v4 --base_file results/results_gpu_v3b.tsv --base fredf
-    python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new day --without Weather
-    python scripts/compare_runs.py --file results/results_gpu_v4.tsv --base v4 --new day --as_is
+    python scripts/compare_runs.py --file results/v6/main.tsv --new v6 --base_file results_gpu_v4.tsv --base v4
+    python scripts/compare_runs.py --file results/v6/main.tsv --new v6 --base_file results_gpu_v5.tsv --base abl_f
+    python scripts/compare_runs.py --file results/v6/ablation.tsv --new no_neighbours --base_file results/v6/main.tsv --base v6 --without Weather
+    python scripts/compare_runs.py --file results_gpu_v4.tsv --base v4 --new day --as_is
 
-Reads the TSV that run.py writes (rows of this version, with the columns val_mse and anchor_val_mse); takes, for every
-dataset and horizon, the last row of each label (--des; --base from --base_file if given). Prints the validation MSE of
-the anchor of --base and of --new, of --base and of --new and the change of --new against --base, the same for the test
-MSE (development data: the validation change decides), and the mean changes over the settings that both labels have,
-the datasets of --without left out (does a mean, and the decision it makes, hang on one dataset?). The data rules of
-run.py became defaults after the first runs and change Weather only: a dagger marks its settings where one run has them
-and the other has not, and --as_is reads its runs without them (Weather as the file is) instead of the last ones, as
-the decisions before that were made. Writes nothing.
+Reads the TSV that run.py writes (rows with the columns val_mse and anchor_val_mse); takes, for every dataset and horizon,
+the last row of each label (--des; --base from --base_file if given). Prints the validation MSE of the anchor of --base
+and of --new, of --base and of --new and the change of --new against --base, the same for the test MSE (development
+data: the validation change decides), and the mean changes over the settings that both labels have, the datasets of
+--without left out (does a mean, and the decision it makes, hang on one dataset?). The data rules of run.py became
+defaults after the first runs and change Weather only: a dagger marks its settings where one run has them and the other
+has not, and --as_is reads its runs without them (Weather as the file is) instead of the last ones, as the decisions
+before that were made. Writes nothing.
 """
 import argparse
 import csv
@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from src.data_provider.data_loader import RULED  # noqa: E402
-from src.utils.results import stored_args  # noqa: E402
+from src.utils.results import LABEL, stored_args  # noqa: E402
 
 
 def rules(row):
@@ -49,7 +49,7 @@ def number(row, key):
 
 def main():
     parser = argparse.ArgumentParser(description="compare two labels of a result file")
-    parser.add_argument("--file", default=os.path.join(ROOT, "results", "results.tsv"))
+    parser.add_argument("--file", default=os.path.join(ROOT, "results", LABEL, "main.tsv"))
     parser.add_argument("--base", required=True, help="label (--des) of the reference runs")
     parser.add_argument("--new", required=True, help="label (--des) of the variant")
     parser.add_argument("--base_file", default="", help="the file of --base, if not --file")

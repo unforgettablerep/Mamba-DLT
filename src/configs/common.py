@@ -1,4 +1,5 @@
 from src.data_provider.data_loader import DATASETS
+from src.utils.results import LABEL
 
 
 def add_common_args(parser):
@@ -46,17 +47,16 @@ def add_common_args(parser):
     g.add_argument("--patience", type=int, default=3, help="early stopping: epochs without a lower validation loss")
     g.add_argument("--freq_loss", type=float, default=0.8,
                    help="weight b of the frequency loss (FreDF): (1 - b) MSE + b mean |F(e)|, F the orthonormal DFT of the error over the "
-                        "horizon; 0: the MSE (the third version)")
+                        "horizon; 0: the MSE")
     g.add_argument("--weight_decay", type=float, default=0.0, help="AdamW's decoupled weight decay of the trained parameters; 0: Adam")
-    g.add_argument("--lag_loss", type=float, default=0.5,
-                   help="weight a of the lag-aligned residual loss: (1 - a) MSE + a mean |e_i(t) - e_j(t - tau_ij)| over the selected pairs; 0 = off")
-    g.add_argument("--lag_loss_lags", default="peak", choices=["peak", "zero"],
-                   help="offsets of the lag-aligned loss: peak, every pair at its peak lag; zero (ablation): the same pairs at lag 0")
+    g.add_argument("--pair_loss", type=float, default=0.5,
+                   help="weight of the pair loss: the forecast loss + pair_loss x mean |e_i(t) - e_j(t)| over the neighbours j of every "
+                        "variable i, e the error of the forecast (src/utils/losses.py); 0: off")
 
     g = parser.add_argument_group("run")
     g.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"], help="auto: CUDA when available")
     g.add_argument("--threads", type=int, default=0, help="CPU threads of PyTorch (0: its default)")
     g.add_argument("--num_workers", type=int, default=0, help="data loader workers")
     g.add_argument("--checkpoints", type=str, default="./checkpoints", help="directory of the best checkpoint of every run")
-    g.add_argument("--result_file", type=str, default="./results/results.tsv", help="TSV that gets one row per run")
+    g.add_argument("--result_file", type=str, default="./results/{}/runs.tsv".format(LABEL), help="TSV that gets one row per run")
     g.add_argument("--des", type=str, default="", help="free label of the run (result row and checkpoint name)")

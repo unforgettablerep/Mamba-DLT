@@ -3,16 +3,15 @@ import json
 import os
 import subprocess
 
-from src.data_provider.data_loader import RULED
-
 try:
     import fcntl
 except ImportError:                                  # Windows: rows are appended without a lock
     fcntl = None
 
-COLUMNS = ("time", "dataset", "seq_len", "pred_len", "seed", "dn_train", "mse", "mae", "rmse", "val_mse", "anchor_val_mse",
-           "stage1_mse", "stage1_mae", "transfer_kept", "best_epoch", "epochs", "train_secs", "n_params", "device", "threads", "code",
-           "des", "args")
+COLUMNS = ("time", "dataset", "seq_len", "pred_len", "seed", "mse", "mae", "rmse", "val_mse", "anchor_val_mse", "best_epoch",
+           "epochs", "train_secs", "n_params", "device", "threads", "code", "des", "args")
+LABEL = "v6"                                         # this version: the label of its runs and the folder of their results
+WITH_LAGS = "a568238"                                # the last commit of the version before it, with the lags and the transfer
 
 
 def code_version(root):
@@ -73,11 +72,10 @@ def stored_args(row):
     return dict(YOUNGER, **json.loads(row.get("args") or "{}"))
 
 
-def superseded(row):
-    """True for a run on a file that the data rules change (Weather) without both rules: they became defaults after it, so
-    it is not a run of the configuration or of a variant of it any more. For rows with the column args"""
-    args = stored_args(row)
-    return row["dataset"] in RULED and not (int(args["fill_sentinel"]) and int(args["clock_phase"]))
+def with_lags(row):
+    """True for a run of a version with the lags (until 23 December 2026; the last at commit WITH_LAGS): its checkpoint does
+    not fit the model of this version. For rows with the column args"""
+    return "dn_transfer" in json.loads(row.get("args") or "{}")
 
 
 def same_run(mse, other):

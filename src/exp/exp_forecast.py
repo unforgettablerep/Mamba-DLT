@@ -7,31 +7,28 @@ import torch.nn as nn
 from torch import optim
 
 from src.data_provider.data_loader import load_splits, make_loader
-from src.layers.DLT_layers import select_neighbours
 from src.model.DLTNet import Model
-from src.utils.losses import forecast_loss, lag_residual_loss
+from src.utils.losses import forecast_loss, pair_loss
 from src.utils.metrics import StreamMetrics
 from src.utils.tools import EarlyStopping, adjust_learning_rate, pick_device
 
 
 def checkpoint_name(args):
     label = "_" + args.des if args.des else ""
-    return "{}_sl{}_pl{}_{}_s{}{}.pth".format(args.dataset, args.seq_len, args.pred_len, args.dn_train, args.seed, label)
+    return "{}_sl{}_pl{}_s{}{}.pth".format(args.dataset, args.seq_len, args.pred_len, args.seed, label)
 
 
 class Experiment:
     """Training, validation and test of DLTNet on one dataset and horizon.
 
-    Training loss: (1 - a) L + a L_lag (--lag_loss a; the pairs and lags of the model's neighbours, or the same pairs at
-    lag 0 with --lag_loss_lags zero) + the model's extra_loss (--dn_aux x L of the base forecast), with L = (1 - b) MSE +
-    b mean |F(e)| (--freq_loss b, 0.8; 0: the MSE), F the orthonormal DFT of the error e over the horizon (FreDF;
-    src/utils/losses.py forecast_loss). --weight_decay: AdamW's decoupled weight decay on the trained parameters (the
+    Training loss: L + --pair_loss x L_pair, with L = (1 - b) MSE + b mean |F(e)| (--freq_loss b, 0.8; 0: the MSE), F the
+    orthonormal DFT of the error e over the horizon (FreDF), and L_pair = mean |e_i(t) - e_j(t)| over the neighbours j of
+    every variable i (src/utils/losses.py). --weight_decay: AdamW's decoupled weight decay on the trained parameters (the
     anchor stays fixed). Early stopping on the validation MSE over every validation window, checked after every epoch
     and, with --val_steps N, every N steps (the patience stays in epochs); the best checkpoint is tested. --warmup 1
-    raises the learning rate linearly from 0 over the first epoch (of each stage). With the anchor (--dn_anchor probe)
-    its cycle and linear map train at --dn_anchor_lr times the rate (0: fixed), and its validation loss is printed as
-    epoch 0 (not a checkpoint). --dn_train twostage (validation guard): stage 1 trains the base with the transfer closed,
-    stage 2 the transfer alone on the frozen base, kept only if it lowers the validation loss.
+    raises the learning rate linearly from 0 over the first epoch. With the anchor (--dn_anchor probe) its cycle and
+    linear map train at --dn_anchor_lr times the rate (0: fixed), and its validation loss is printed as epoch 0 (not a
+    checkpoint).
     """
 
     def __init__(self, args):
@@ -42,20 +39,8 @@ class Experiment:
         self.model = Model(args).float().to(self.device)
         self.n_params = sum(p.numel() for p in self.model.parameters())
         print("parameters:", self.n_params)
-        self.pairs = None                                              # (neighbours, lags) [C, k] of the lag-aligned loss
+        self.pairs = None                                              # the neighbours [C, k] of the pair loss
         self.info = {}
-
-    def _loss_pairs(self):
-        """the pairs of the lag-aligned loss: the neighbours [C, k] of the model and their peak lags, or lag 0 for all of
-        them (--lag_loss_lags zero, the control: do the lags matter, or only the pairs?)"""
-        net, args = self.model, self.args
-        if hasattr(net, "idx"):
-            idx, lag = net.idx, net.lag
-        else:                                                          # the base alone: the same selection as the model's
-            k = max(1, min(args.dlt_k, args.enc_in - 1))
-            idx, lag = select_neighbours(self.data["train"].values, k, args.dlt_L, args.dlt_ccf_len, mode=args.dlt_neighbours, seed=args.seed)
-            idx, lag = idx.to(self.device), lag.to(self.device)
-        return idx, torch.zeros_like(lag) if args.lag_loss_lags == "zero" else lag
 
     def _train_epoch(self, loader, optimizer, criterion, epoch, warm=False, check=None):
         """one epoch; check(step) is called every --val_steps steps inside the epoch and returns True to stop early.
@@ -90,9 +75,8 @@ class Experiment:
         mse = loss.item()
         if args.freq_loss > 0:                                         # FreDF: the errors of the frequency components
             loss = forecast_loss(out, y, args.freq_loss)
-        if self.pairs is not None:
-            loss = (1 - args.lag_loss) * loss + args.lag_loss * lag_residual_loss(out, y, *self.pairs)
-        loss = loss + net.extra_loss(x, out, y)
+        if self.pairs is not None:                                     # a variable and its neighbours err alike
+            loss = loss + args.pair_loss * pair_loss(out, y, self.pairs)
         loss.backward()
         optimizer.step()
         return mse, loss
@@ -109,34 +93,30 @@ class Experiment:
         self.model.train()
         return float(np.average(losses, weights=sizes)) if losses else float("nan")
 
-    def _fit(self, optimizer, train_loader, val_loader, criterion, path, stopper, stage=""):
-        """epochs with early stopping; returns (epochs run, best epoch, best validation loss). Stage 2 of the two-stage
-        training ends at a NaN or infinite validation loss."""
+    def _fit(self, optimizer, train_loader, val_loader, criterion, path, stopper):
+        """epochs with early stopping; returns (epochs run, best epoch, best validation loss)."""
         args = self.args
         best, best_epoch, epochs = stopper.val_loss_min, 0, 0
-        warm = bool(getattr(args, "warmup", 0))                             # the first epoch of every stage
+        warm = bool(getattr(args, "warmup", 0))                             # over the first epoch
         for epoch in range(args.train_epochs):
             t0 = time.time()
 
             def check(step):                                           # a validation inside the epoch (--val_steps)
                 nonlocal best, best_epoch
                 val = self.vali(val_loader, criterion)
-                print("{}Epoch: {} step {} | Vali Loss: {:.7f}".format(stage, epoch + 1, step, val))
+                print("Epoch: {} step {} | Vali Loss: {:.7f}".format(epoch + 1, step, val))
                 if np.isfinite(val) and val < best:
                     best, best_epoch = val, round(epoch + step / len(train_loader), 2)
                 stopper(val, self.model, path)
                 return stopper.early_stop
 
-            train_loss, stopped = self._train_epoch(train_loader, optimizer, criterion, epoch, warm, None if stage.startswith("Stage 2") else check)
+            train_loss, stopped = self._train_epoch(train_loader, optimizer, criterion, epoch, warm, check)
             epochs = epoch + 1
             if stopped:
                 print("Early stopping")
                 break
             val_loss = self.vali(val_loader, criterion)
-            print("{}Epoch: {} | {:.1f}s | Train Loss: {:.7f} Vali Loss: {:.7f}".format(stage, epochs, time.time() - t0, train_loss, val_loss))
-            if stage.startswith("Stage 2") and not np.isfinite(val_loss):
-                print("Stage 2 stops: the validation loss is not finite")
-                break
+            print("Epoch: {} | {:.1f}s | Train Loss: {:.7f} Vali Loss: {:.7f}".format(epochs, time.time() - t0, train_loss, val_loss))
             if np.isfinite(val_loss) and val_loss < best:
                 best, best_epoch = val_loss, epochs
             stopper(val_loss, self.model, path)
@@ -154,17 +134,13 @@ class Experiment:
         return optim.Adam(params, lr=args.learning_rate)
 
     def setup(self):
-        """Before training: the neighbours, lags and anchor of the training split (model.prepare), the pairs of the
-        lag-aligned loss and the optimizer of the first stage (with --dn_train twostage the transfer closed). Returns the
-        optimizer; train() calls it, and scripts/efficiency.py times it."""
+        """Before training: the neighbours and the anchor of the training split (model.prepare), the pairs of the pair loss
+        and the optimizer. Returns the optimizer; train() calls it, and scripts/efficiency.py times it."""
         args, net = self.args, self.model
-        net.prepare(self.data["train"])                                # neighbours, lags and the anchor (training split)
-        if args.lag_loss > 0:
-            self.pairs = self._loss_pairs()
-        two_stage = net.lag_train == "twostage"
-        if two_stage:
-            net.close_branch(True)
-        params = net.backbone_parameters() if two_stage else list(net.parameters())
+        net.prepare(self.data["train"])                                # the neighbours and the anchor (training split)
+        if args.pair_loss > 0 and net.k > 0:
+            self.pairs = net.idx
+        params = list(net.parameters())
         scale = getattr(args, "dn_anchor_lr", 1.0) if net.anchor == "probe" else 1.0
         if scale != 1.0:                                               # the anchor at its own rate (0: frozen)
             anchor = {id(p) for p in net.anchor_parameters()}
@@ -184,7 +160,6 @@ class Experiment:
         os.makedirs(args.checkpoints, exist_ok=True)
         path = os.path.join(args.checkpoints, checkpoint_name(args))
         criterion = nn.MSELoss()
-        two_stage = net.lag_train == "twostage"
         start = time.time()
         every = getattr(args, "val_steps", 0)                          # with --val_steps the patience stays in epochs
         stopper = EarlyStopping(args.patience * ((len(train_loader) - 1) // every + 1 if every > 0 else 1))
@@ -192,35 +167,14 @@ class Experiment:
         if net.anchor == "probe":                                      # the forecast the training starts from (not a checkpoint)
             anchor_val = self.vali(val_loader, criterion)
             print("Epoch: 0 (the anchor) | Vali Loss: {:.7f}".format(anchor_val))
-        epochs, best_epoch, best_val = self._fit(optimizer, train_loader, val_loader, criterion, path, stopper, "Stage 1 " if two_stage else "")
+        epochs, best_epoch, best_val = self._fit(optimizer, train_loader, val_loader, criterion, path, stopper)
         if stopper.best_score is None:
             print("WARNING: no finite validation loss; the last state is tested" if args.train_epochs else "--train_epochs 0: the initial state is tested")
             torch.save(net.state_dict(), path)
         net.load_state_dict(torch.load(path, map_location=self.device))
         self.info = {"epochs": epochs, "best_epoch": best_epoch, "anchor_val_mse": anchor_val,   # validation MSE: the anchor's and
-                     "val_mse": best_val if np.isfinite(best_val) else None}                       # the tested checkpoint's
-        if two_stage:
-            net.close_branch(False)
-            base = net.backbone_parameters()
-            for p in base:
-                p.requires_grad_(False)
-            optimizer = self._optimizer(list(net.branch_parameters()))
-            stopper = EarlyStopping(args.patience)
-            begin = self.vali(val_loader, criterion)                   # the transfer starts at 0: the base's forecast
-            stopper(begin, net, path)
-            epochs2, best2, val2 = self._fit(optimizer, train_loader, val_loader, criterion, path, stopper, "Stage 2 ")
-            for p in base:
-                p.requires_grad_(True)
-            net.load_state_dict(torch.load(path, map_location=self.device))
-            kept = best2 > 0
-            if kept:
-                self.info["val_mse"] = val2
-            if not kept:
-                net.close_branch(True)                                 # the model stays the base of stage 1
-            print("Transfer {} (validation loss {:.7f} -> {:.7f})".format("kept" if kept else "dropped: the model is the base", begin, val2))
-            self.info.update({"stage2_epochs": epochs2, "transfer_kept": int(kept)})
-        self.info["train_secs"] = round(time.time() - start, 1)
-        self.info["checkpoint"] = path
+                     "val_mse": best_val if np.isfinite(best_val) else None,                       # the tested checkpoint's
+                     "train_secs": round(time.time() - start, 1), "checkpoint": path}
         return net
 
     @torch.no_grad()
@@ -235,18 +189,9 @@ class Experiment:
         return metrics.result()
 
     def test(self):
-        """test MSE and MAE of the trained model; with --dn_train twostage also those of the base of stage 1"""
-        args, net = self.args, self.model
+        """test MSE, MAE and RMSE of the trained model"""
+        args = self.args
         loader = make_loader(self.data["test"], args.test_batch_size or args.batch_size, False, args.num_workers)
-        out = {}
-        two_stage = net.lag_train == "twostage"
-        if two_stage and not net.lag_closed:                          # the transfer was kept: test the base alone too
-            net.close_branch(True)
-            out["stage1_mse"], out["stage1_mae"] = self._evaluate(loader)
-            net.close_branch(False)
-        out["mse"], out["mae"] = self._evaluate(loader)
-        if two_stage and "stage1_mse" not in out:                     # dropped: the model is the base of stage 1
-            out["stage1_mse"], out["stage1_mae"] = out["mse"], out["mae"]
-        out["rmse"] = float(np.sqrt(out["mse"]))
-        print("test mse:{:.6f}, mae:{:.6f}".format(out["mse"], out["mae"]))
-        return out
+        mse, mae = self._evaluate(loader)
+        print("test mse:{:.6f}, mae:{:.6f}".format(mse, mae))
+        return {"mse": mse, "mae": mae, "rmse": float(np.sqrt(mse))}

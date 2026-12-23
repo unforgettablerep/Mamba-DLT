@@ -9,8 +9,8 @@ where the days of the week differ, as on roads and in offices, near 0 where they
 taken out of the series, a ridge regression shared by the variables maps the window [T] (and a constant) to the horizon
 [H], under the model's window normalisation (--use_norm 1: the window's mean and standard deviation, as RevIN, weighted
 so that the loss is the MSE on the standardised scale; --use_norm 0: the standardised scale itself). The model starts as
-this linear forecaster: its linear map and cycle are these, and its MLP, neighbour mixer and transfer are corrections
-that start at zero.
+this linear forecaster: its linear map and cycle are these, and its MLP and neighbour mixer are corrections that start at
+zero.
 
 With ncycle (--dn_ncycle fit), a second cycle [C, D] of a day lies in the normalised window, as CycleNet's: taken out of
 the normalised window and added to the normalised forecast, it scales with the window's standard deviation (a daily

@@ -6,7 +6,7 @@
 #   ARGS="--device cpu --threads 4" bash scripts/train.sh Solar      more arguments for run.py
 #
 # Reads data/ (bash scripts/download_data.sh); writes logs/<dataset>_<pred_len>.log, checkpoints/ and one row per run
-# in results/results.tsv.
+# in results/v6/runs.tsv.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ds=${1:?usage: bash scripts/train.sh <dataset> [pred_len ...]}

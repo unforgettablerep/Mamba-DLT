@@ -1,6 +1,6 @@
 """The cost of DLTNet: parameters, the time of a training step, the inference latency and the peak GPU memory.
 
-    python scripts/efficiency.py --dataset Traffic --pred_len 96 --device cuda --out results/efficiency.tsv
+    python scripts/efficiency.py --dataset Traffic --pred_len 96 --device cuda --out results/v6/efficiency.tsv
     python scripts/efficiency.py --dataset PEMS07 --pred_len 96 --device cuda --n_vars 100 200 400 0 --variant dltnet global ci
     python scripts/efficiency.py --dataset ECL --pred_len 336 --device cuda --fit 1 -- --batch_size 16 --train_epochs 10 --patience 10 --seed 2023
 
@@ -10,9 +10,9 @@ in FP32 and on one device:
 - params: all parameters (as the result rows of run.py count them); trainable: those the optimizer updates (the
   closed-form anchor stays fixed);
 - prepare_s: the selection of the neighbours and the closed-form anchor on the training split, done once before training;
-- train_ms: the mean time of a training step (the batch from the loader, the forward pass, the loss with its frequency,
-  lag-aligned and auxiliary terms, the backward pass and the optimizer step), over --iters steps after --warmup steps,
-  CUDA-synchronised; epoch_s: train_ms times the steps of an epoch (the validations not included);
+- train_ms: the mean time of a training step (the batch from the loader, the forward pass, the loss with its frequency and
+  pair terms, the backward pass and the optimizer step), over --iters steps after --warmup steps, CUDA-synchronised;
+  epoch_s: train_ms times the steps of an epoch (the validations not included);
 - infer_ms: the mean time of the forward pass of one test batch on the device, CUDA-synchronised, over the test batches
   but the first 5 (--infer_batches: at most that many);
 - train_mb, infer_mb: the peak GPU memory allocated during the training steps (the framework: the same peak, taken
@@ -20,8 +20,8 @@ in FP32 and on one device:
 With --fit 1 the model is first trained and tested as run.py does (mse, mae, val_mse, epochs, train_secs; checkpoint
 label eff_<variant>), and timed after. The variants: dltnet, the configuration; global, with the attention over all
 variables in every mixer block (--dn_global 1, quadratic in the variables, as iTransformer's); dense, with every other
-variable a lagged neighbour (--dlt_neighbours all); ci, without any path between the variables (--dn_backbone ci
---dn_transfer none).
+variable a neighbour (--dn_neighbours all); ci, without the neighbours: neither the mixer nor the pair loss (--dn_backbone
+ci --pair_loss 0).
 
 The protocol follows the efficiency runs of the paperlib framework (main.zip, scripts/efficiency: FP32, batch 16, 10
 epochs, seed 2023, one model at a time on an otherwise idle GPU; the training time per step, the forward latency without
@@ -43,14 +43,14 @@ sys.path.insert(0, ROOT)
 from run import parse_args  # noqa: E402
 from src.data_provider.data_loader import make_loader  # noqa: E402
 from src.exp.exp_forecast import Experiment  # noqa: E402
-from src.utils.results import code_version, write_result  # noqa: E402
+from src.utils.results import LABEL, code_version, write_result  # noqa: E402
 from src.utils.tools import seed_everything  # noqa: E402
 
 VARIANTS = {
     "dltnet": [],
     "global": ["--dn_global", "1"],
-    "dense": ["--dlt_neighbours", "all"],
-    "ci": ["--dn_backbone", "ci", "--dn_transfer", "none"],
+    "dense": ["--dn_neighbours", "all"],
+    "ci": ["--dn_backbone", "ci", "--pair_loss", "0"],
 }
 OOM = getattr(torch.cuda, "OutOfMemoryError", RuntimeError)          # torch < 1.13: a RuntimeError that says so
 COLUMNS = ("time", "label", "dataset", "seq_len", "pred_len", "n_vars", "batch_size", "device", "gpu", "params", "trainable",
@@ -146,7 +146,7 @@ def main():
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     parser.add_argument("--data_dir", default="")
     parser.add_argument("--label", default="", help="the label of the rows (default: the variant)")
-    parser.add_argument("--out", default=os.path.join(ROOT, "results", "efficiency.tsv"))
+    parser.add_argument("--out", default=os.path.join(ROOT, "results", LABEL, "efficiency.tsv"))
     opts = parser.parse_args(argv)
     code = code_version(ROOT)
     for variant in opts.variant:

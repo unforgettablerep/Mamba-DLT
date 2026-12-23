@@ -2,11 +2,11 @@
 
     python run.py --dataset ETTh1 --pred_len 96                   train, validate, test (seed 2021)
     python run.py --dataset PEMS04 --pred_len 12 --device cuda
-    python run.py --dataset Weather --pred_len 96 --dn_train twostage
+    python run.py --dataset Weather --pred_len 96 --pair_loss 0 --des no_pair_loss    a variant, under its own label
 
 Reads the data file of --dataset under --data_dir (bash scripts/download_data.sh); writes the best checkpoint to
 --checkpoints and appends one row (test MSE and MAE on the standardised scale, training summary, all arguments) to
---result_file (default results/results.tsv). The defaults are the configuration used on every dataset (README.md).
+--result_file (default results/v6/runs.tsv). The defaults are the configuration used on every dataset (README.md).
 """
 import argparse
 import os
@@ -44,7 +44,7 @@ def main(argv=None):
     row = dict(metrics, **exp.info)
     row.update({
         "time": time.strftime("%Y-%m-%d %H:%M:%S"), "dataset": args.dataset, "seq_len": args.seq_len, "pred_len": args.pred_len,
-        "seed": args.seed, "dn_train": args.dn_train, "n_params": exp.n_params, "device": exp.device.type,
+        "seed": args.seed, "n_params": exp.n_params, "device": exp.device.type,
         "threads": torch.get_num_threads() if exp.device.type == "cpu" else "", "code": code_version(ROOT), "des": args.des,
         "args": vars(args),
     })
