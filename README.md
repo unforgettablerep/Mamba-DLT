@@ -1152,6 +1152,24 @@ Exchange) and with many (the other eight):
   the MSE and 3.6 by the MAE, instead of 4.2 and 4.1. The defaults keep the transfer until (r) has run, which keeps the
   lags of the transfer without its seven kernels per pair.
 
+**A lighter transfer, tested on the CPU.** The validation MSE on four settings (one thread, seed 2021; ETTm2 validated
+every 200 steps):
+
+| Transfer | ETTm2 96 | ETTh1 96 | ETTh2 336 | Exchange 192 |
+| --- | ---: | ---: | ---: | ---: |
+| the default: seven kernels per pair | 0.1175 | 0.6683 | 0.3557 | 0.2064 |
+| none (f) | 0.1176 | 0.6657 | 0.3477 | 0.2182 |
+| one tap per pair at lag 0 (h) | 0.1170 | 0.6558 | 0.3484 | 0.2071 |
+| one tap per pair at its peak lag (r) | 0.1165 | 0.6563 | 0.3510 | 0.2071 |
+| the kernels, without their gradient to the base forecast | 0.1178 | 0.6650 | 0.3561 | 0.2134 |
+| the kernels, their coefficients at a tenth of the learning rate | | 0.6644 | 0.3532 | 0.2094 |
+| the kernels at positive lags only | | 0.6765 | 0.3489 | 0.2178 |
+
+One tap per pair, at either lag, does better than the kernels on three of the four settings and better than no transfer on
+three; none of the repairs of the kernels does as well on average. The four settings do not decide between (h) and (r):
+on Exchange every pair peaks at lag 0, so there the two are the same model. Over all 52 settings on the GPU, (h) is level
+with (f), so what (r) gains has to come from the lags; PEMS, where they matter most, is too slow for the CPU.
+
 ### Hyperparameter sensitivity
 
 One option at a time takes the values below, every other option staying at the configuration, at horizon 96 on ETTh1,
