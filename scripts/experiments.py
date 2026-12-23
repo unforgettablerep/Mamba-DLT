@@ -1,6 +1,6 @@
 """The experiments of the paper beyond the main results, each a list of jobs run on a pool of GPUs.
 
-    python scripts/experiments.py ablation --gpus 0,1,2,3             the 17 ablation variants, every dataset and horizon
+    python scripts/experiments.py ablation --gpus 0,1,2,3             the 18 ablation variants, every dataset and horizon
     python scripts/experiments.py sensitivity --gpus 0,1 --para 2     one hyperparameter at a time, horizon 96
     python scripts/experiments.py robustness --gpus 0                 perturbed test inputs on the trained runs (no training)
     python scripts/experiments.py efficiency --gpus 0                 the cost, one job at a time on one GPU
@@ -20,9 +20,10 @@ only, so a Weather result from before them does not count as done and is compute
 - ablation (--variants, default ABLATION_ORDER): one part of the configuration changed per variant (ABLATION; the
   paper's Table 2 and its appendix), every dataset (--datasets) at its four horizons; rows in --ablation_file with the
   label abl_<letter>. (o) and (p) take away each of the two contributions whole, the neighbours and their lags; (q) is
-  the control of (m), the lag-aligned loss on the same pairs at lag 0, and (r) a lighter transfer, one tap per pair at
-  its peak lag. The variants are trained in the order of the tables (ABLATION_GROUPS), so the ones the paper needs most
-  finish first.
+  the control of (m), the lag-aligned loss on the same pairs at lag 0, (r) a lighter transfer, one tap per pair at its
+  peak lag, and (s) puts every lag at zero at once, in the mixer, the transfer and the loss, and keeps all the pairs: what
+  the lags are worth together, where (p) also drops the loss. The variants are trained in the order of the tables
+  (ABLATION_GROUPS), so the ones the paper needs most finish first.
   Variants c and j have their rows in --base_file, beside the configuration (labels day and global). Variant k, without
   the lead-time shrinkage, needs no training: analysis gives it as kappa 0 on the checkpoints of v4 (--variants k trains
   the configuration with --dn_shrink 0 instead, whose early stopping then sees the unshrunk validation MSE).
@@ -83,9 +84,11 @@ ABLATION = {                                                           # letter:
           "without the lags: the neighbours at lag 0 in the mixer and the transfer, no lag-aligned loss (g, h and m)"),
     "q": (["--lag_loss_lags", "zero"], "the lag-aligned loss on the same pairs at lag 0"),
     "r": (["--dn_transfer", "shift"], "the transfer with one tap per pair, at its peak lag"),
+    "s": (["--dn_mixer_lags", "0", "--dn_transfer", "lag0", "--lag_loss_lags", "zero"],
+          "every lag at zero, the pairs kept in the mixer, the transfer and the loss (g, h and q)"),
 }
 IN_V4 = {"c": "day", "j": "global"}                                    # variants run with the configuration: labels in its file
-ABLATION_GROUPS = "o p e f i j g h r m q a b c d k l n".split()        # both contributions; the neighbours; the lags; the anchor; the rest
+ABLATION_GROUPS = "o p s e f i j g h r m q a b c d k l n".split()      # both contributions; the neighbours; the lags; the anchor; the rest
 ABLATION_ORDER = [v for v in ABLATION_GROUPS if v != "k"]                # trained by default, in this order (k: analysis)
 SWEEPS = {                                                             # option of run.py: values (the configuration's among them)
     "dlt_k": (2, 4, 8, 16),
@@ -107,7 +110,7 @@ EFFICIENCY_SCALING = (("PEMS07", 96), ("Traffic", 96))
 EFFICIENCY_VARS = (100, 200, 400, 0)
 EFFICIENCY_VARIANTS = ("dltnet", "global", "dense", "ci")
 KAPPAS = (5, 10, 15, 20, 30, 50)
-LEAD_LABELS = ("v4", "abl_p", "abl_o", "abl_f", "abl_h", "abl_r", "abl_q")   # the runs whose error by lead time is measured
+LEAD_LABELS = ("v4", "abl_p", "abl_s", "abl_o", "abl_f", "abl_h", "abl_r", "abl_q")   # the runs whose error by lead time is measured
 DEFAULTS = vars(parse_args(["--dataset", "ETTh1"]))
 
 

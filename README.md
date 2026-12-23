@@ -16,9 +16,9 @@ the model and its full training pipeline on the standard benchmarks: ETT, Weathe
 PEMS.
 
 What the parts are worth, by the ablation on all 52 settings ([Ablation](#ablation)): the closed-form forecaster, the
-neighbours in the mixer and the lag-aligned loss lower the error; the lags make no measurable difference, and the
-transfer raises the error by about 1%. The transfer stays in the defaults until it is decided what replaces it;
-`--dn_transfer none` leaves it out.
+neighbours in the mixer and the lag-aligned loss lower the error. The lags bring no measurable gain in any of the three
+places that use them, and the transfer raises the error by about 1%. The defaults keep it because they are the
+configuration that the paper examines; for the lowest error, run with `--dn_transfer none`.
 
 ## Quick start
 
@@ -88,9 +88,8 @@ With the defaults:
 
 `--dn_anchor none` gives the second version of DLTNet. Its cycle is learned from zero in the normalised window (as in
 CycleNet), and its linear map and corrections are trained from PyTorch's initialisation; add `--warmup 0 --val_steps 0`
-for its training. `--dn_anchor none --dn_backbone ci --dn_cycle 0 --warmup 0 --val_steps 0` is the first version, the
-configuration of the tables under [Results](#results). [Why the model changed](#why-the-model-changed) gives the reasons
-and the tests behind the defaults.
+for its training. `--dn_anchor none --dn_backbone ci --dn_cycle 0 --warmup 0 --val_steps 0` is the first version. [Why
+the model changed](#why-the-model-changed) gives the reasons and the tests behind the defaults.
 
 ## Training
 
@@ -459,36 +458,45 @@ python scripts/experiment_tables.py ablation --without Weather      # also: kapp
 
 ## Results
 
-These are the results of the first version of DLTNet (`--dn_backbone ci --dn_cycle 0 --dn_anchor none`, trained with
-`--warmup 0 --val_steps 0`): seed 2021, look-back 96, one CPU thread per run. The tables give the test MSE and MAE on
-the standardised scale. `python scripts/results_table.py --readme` rebuilds them from `results/results.tsv`. The GPU
-runs of the same version, all 13 datasets, are in `results_gpu.tsv` (`python scripts/results_table.py --file
-results_gpu.tsv`). The GPU runs of the third version, all 52 settings, are in `results_gpu_v3.tsv`, and those of the
-defaults before the current ones (the third version with the frequency loss, `--des fredf`) in `results_gpu_v3b.tsv`,
-and those of the current defaults (`--des v4`) in `results_gpu_v4.tsv`; the variants of the [ablation](#ablation) are in
-`results_gpu_v5.tsv`. [Against the latest
-models](#against-the-latest-models) compares the defaults with the latest published models, [Where the third version
-lags](#where-the-third-version-lags) the third version with S-Mamba and TQNet, and [From the second to the third
+The test MSE and MAE of the defaults on the standardised scale: seed 2021, look-back 96, on one RTX 4090
+(`results_gpu_v4.tsv`, label `v4`; [The GPU runs of the defaults](#the-gpu-runs-of-the-defaults)). [Against the latest
+models](#against-the-latest-models) compares them with published results. To write the tables again:
+
+```bash
+python scripts/results_table.py --file results_gpu_v4.tsv --des v4 --readme
+```
+
+`run.py` appends your own runs to `results/results.tsv`, which holds the CPU runs of the first version; without `--file`
+the script tabulates that file (`--device cuda` for the GPU runs in it).
+
+The other result files at the repository root: the variants of the [ablation](#ablation) are in `results_gpu_v5.tsv`. The
+runs of the first version (`--dn_backbone ci --dn_cycle 0 --dn_anchor none`, all 13 datasets) are in `results_gpu.tsv`,
+those of the third version in `results_gpu_v3.tsv`, and those of the defaults before the current ones (the third version
+with the frequency loss, `--des fredf`) in `results_gpu_v3b.tsv`. [Where the third version
+lags](#where-the-third-version-lags) compares the third version with S-Mamba and TQNet, and [From the second to the third
 version](#from-the-second-to-the-third-version) has the tests on one CPU thread.
 
 <!-- results -->
-Each cell gives MSE / MAE (device: cpu, --dn_backbone ci --dn_cycle 0 --dn_anchor none).
+Each cell gives MSE / MAE (device: cuda, --dn_backbone mixer --dn_cycle 1 (a week) --dn_anchor probe --freq_loss 0.8 --dn_shrink 15).
 
 | Dataset | 96 | 192 | 336 | 720 | Mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| ETTh1 | 0.389 / 0.399 | 0.449 / 0.432 | 0.489 / 0.457 | 0.546 / 0.505 | 0.468 / 0.448 |
-| ETTh2 | 0.311 / 0.348 | 0.378 / 0.394 | 0.424 / 0.430 | 0.423 / 0.438 | 0.384 / 0.403 |
-| Exchange | 0.085 / 0.205 | 0.177 / 0.300 | 0.350 / 0.425 | 1.494 / 0.819 | 0.526 / 0.437 |
-| Solar | 0.220 / 0.256 | 0.258 / 0.280 |  |  |  |
+| ETTh1 | 0.376 / 0.394 | 0.422 / 0.421 | 0.463 / 0.446 | 0.484 / 0.481 | 0.437 / 0.436 |
+| ETTh2 | 0.296 / 0.347 | 0.376 / 0.397 | 0.414 / 0.430 | 0.417 / 0.443 | 0.376 / 0.404 |
+| ETTm1 | 0.301 / 0.345 | 0.356 / 0.377 | 0.402 / 0.407 | 0.440 / 0.438 | 0.375 / 0.392 |
+| ETTm2 | 0.168 / 0.258 | 0.236 / 0.303 | 0.301 / 0.343 | 0.396 / 0.399 | 0.275 / 0.326 |
+| Weather | 0.154 / 0.202 | 0.203 / 0.251 | 0.269 / 0.302 | 0.349 / 0.356 | 0.244 / 0.278 |
+| ECL | 0.130 / 0.225 | 0.148 / 0.242 | 0.164 / 0.261 | 0.201 / 0.297 | 0.161 / 0.256 |
+| Traffic | 0.405 / 0.252 | 0.424 / 0.261 | 0.458 / 0.280 | 0.520 / 0.291 | 0.452 / 0.271 |
+| Exchange | 0.082 / 0.198 | 0.187 / 0.307 | 0.331 / 0.414 | 0.856 / 0.698 | 0.364 / 0.404 |
+| Solar | 0.173 / 0.232 | 0.194 / 0.247 | 0.228 / 0.263 | 0.228 / 0.265 | 0.206 / 0.252 |
 
 | Dataset | 12 | 24 | 48 | 96 | Mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| PEMS03 | 0.077 / 0.186 | 0.120 / 0.234 | 0.211 / 0.315 | 0.362 / 0.427 | 0.193 / 0.291 |
-| PEMS04 | 0.084 / 0.192 | 0.120 / 0.236 | 0.191 / 0.305 | 0.342 / 0.423 | 0.184 / 0.289 |
-| PEMS07 | 0.071 / 0.176 | 0.115 / 0.226 |  | 0.374 / 0.431 |  |
-| PEMS08 | 0.083 / 0.188 | 0.127 / 0.235 | 0.243 / 0.327 | 0.484 / 0.460 | 0.234 / 0.303 |
-
-Not finished yet: ETTm1, ETTm2, Weather, ECL, Traffic, Solar, PEMS07.
+| PEMS03 | 0.063 / 0.163 | 0.079 / 0.182 | 0.111 / 0.211 | 0.150 / 0.241 | 0.101 / 0.199 |
+| PEMS04 | 0.069 / 0.165 | 0.078 / 0.176 | 0.092 / 0.191 | 0.107 / 0.209 | 0.086 / 0.185 |
+| PEMS07 | 0.052 / 0.137 | 0.063 / 0.149 | 0.081 / 0.166 | 0.096 / 0.181 | 0.073 / 0.158 |
+| PEMS08 | 0.071 / 0.159 | 0.093 / 0.179 | 0.129 / 0.200 | 0.185 / 0.220 | 0.119 / 0.190 |
 <!-- /results -->
 
 ## Against the latest models
@@ -1016,7 +1024,7 @@ further: the ablation runs on all 52 settings of the main results and also remov
 whole, and the robustness tests add perturbations that hit the neighbours and their lags.
 
 ```bash
-python scripts/experiments.py ablation --gpus 0,1,2,3           # 17 variants, each on all 52 settings
+python scripts/experiments.py ablation --gpus 0,1,2,3           # 18 variants, each on all 52 settings
 python scripts/experiments.py robustness --gpus 0 --labels v4 abl_o abl_p    # no training: perturbed test windows
 python scripts/experiments.py analysis --gpus 0                 # no training: kappa, the lag attention, the error by lead time
 python scripts/experiments.py sensitivity --gpus 0,1 --para 2   # 5 options, horizon 96, 5 datasets
@@ -1048,44 +1056,39 @@ machine that trained them.
 | `sensitivity` | one run per value and dataset (`v4` at 96 on the five: 9.0 minutes) | `results/sensitivity.tsv` | `sens_<option>_<value>`, `sens_default` |
 | `robustness` | none: the checkpoints of the label | `results/robustness.tsv` | the label of the runs |
 | `efficiency` | four runs at batch 16; the rest timing only | `results/efficiency.tsv` | the variant |
-| `analysis` | none: the checkpoints of `v4`, by lead time also those of (p), (o), (f), (h), (r) and (q) | `results/kappa_v4.tsv`, `results/attention_v4.tsv`, `results/leads.tsv` | the label of the runs |
+| `analysis` | none: the checkpoints of `v4`, by lead time also those of (p), (s), (o), (f), (h), (r) and (q) | `results/kappa_v4.tsv`, `results/attention_v4.tsv`, `results/leads.tsv` | the label of the runs |
 | `seeds` | 52 runs per seed | `results/results_gpu_v4_seeds.tsv` | `v4` |
 
 ### What is left to run
 
-The runs of 23 December 2026 (`results.zip`) complete the experiments above. Two parts are new since then, and two are
-still open; on one RTX 4090:
+Nothing in the paper waits for a run: `results.zip` holds all the experiments above except the optional seeds. Three
+things would add to it, on one RTX 4090:
 
 | Command | Jobs | What they are | GPU time |
 | --- | ---: | --- | --- |
-| `ablation` | 104 | (r), the transfer with one tap per pair at its peak lag, and (q), the lag-aligned loss on the same pairs at lag 0 | about 2.8 hours each |
-| `analysis` | 5 | the error by lead time of `v4`, (p), (o), (f) and (h), and of (r) and (q) once they are trained (7 jobs) | about 10 minutes, no training |
+| `ablation --variants s` | 52 | (s), every lag at zero at once and the pairs kept: what the lags are worth together. (g), (h) and (q) take away one use of the lags at a time, and (p) takes the loss away with them | about 2.7 hours, as (p) |
 | the baselines in the paperlib framework ([Efficiency](#efficiency)) | 4 scripts | their time and memory on the RTX 4090 | not measured |
-| `seeds` (optional) | 208 | the configuration with four more seeds | about 10 hours |
+| `seeds` | 208 | the configuration with four more seeds | about 10 hours |
 
-The times come from the time stamps of the finished runs: from its first to its last row a variant with the mixer took
-2.4 to 3.7 hours, (m) and (p), which (q) resembles most, 2.8 and 2.7, (h), with one tap per pair as (r), 3.1, and (o)
-and (e) without the mixer 1.1 and 1.3; the curve of `kappa`, seven times the passes of one label by lead time, took 9
-minutes. `--dry_run` lists the jobs that are left at any time.
-
-(f) and (r) decide on the transfer ([Ablation](#ablation)): by the validation rule, the one of `v4`, (f), (h) and (r)
-with the lowest mean validation MSE over the 52 settings would be the configuration, on every dataset. Its 52 runs are
-there then; the variants that keep the mixer and the other experiments would have to run again on it.
+`--dry_run` lists the jobs that are left at any time. After (s), `analysis` scores its error by lead time as well (one
+job, about a minute).
 
 ### Ablation
 
 Every variant changes one part of the configuration (the options of `run.py` below, every other option at its default)
 and runs on all 52 settings. (o) and (p) take away each of the two contributions as a whole; the others take apart the
 neighbours, the lags, the anchor and the training. (q) is the control of (m): does the lag-aligned loss need the lags,
-or only the pairs? (r) is a lighter transfer that keeps its lags: one coefficient per pair, as (h), but at the peak lag.
-The launcher trains the variants in the order of the table, so the ones the paper needs most finish first. (c) and (j)
-ran with the configuration, so their rows are in its file, and (k) needs no training: the analysis gives it as `kappa` 0
-on the checkpoints of `v4` (`--variants k` trains it instead, with early stopping on the unshrunk validation MSE).
+or only the pairs? (r) is a lighter transfer that keeps its lags: one tap per pair, as (h), but at the peak lag. (s) puts
+every lag at zero at once and keeps the pairs, in the loss too; it has not run yet. The launcher trains the variants in
+the order of the table, so the ones the paper needs most finish first. (c) and (j) ran with the configuration, so their
+rows are in its file, and (k) needs no training: the analysis gives it as `kappa` 0 on the checkpoints of `v4`
+(`--variants k` trains it instead, with early stopping on the unshrunk validation MSE).
 
 | Variant | Options | What it removes or changes |
 | --- | --- | --- |
 | (o) | `--dn_backbone ci --dn_transfer none` | the neighbours: no path between the variables, (e) and (f) together |
 | (p) | `--dn_mixer_lags 0 --dn_transfer lag0 --lag_loss 0` | the lags: the neighbours at lag 0 in the mixer and the transfer and no lag-aligned loss, (g), (h) and (m) together; the neighbours are still those of the lagged correlations |
+| (s) | `--dn_mixer_lags 0 --dn_transfer lag0 --lag_loss_lags zero` | the lags alone: every lag at zero in the mixer, the transfer and the loss, (g), (h) and (q) together; the pairs stay |
 | (e) | `--dn_backbone ci` | the mixer: a channel-independent base, the transfer kept |
 | (f) | `--dn_transfer none` | the lead-lag transfer |
 | (i) | `--dlt_neighbours random` | the selection: as many neighbours, drawn at random |
@@ -1116,14 +1119,16 @@ Exchange) and with many (the other eight):
 | Variant | Validation | Lower on | Test | C ≤ 8: validation, test | C ≥ 21: validation, test |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | (o) without the neighbours | +4.30% ± 1.18 | 11 of 52 | +4.26% ± 1.78 | +0.9%, -1.9% | +6.4%, +8.1% |
-| (p) without the lags | +0.29% ± 0.55 | 20 of 52 | -0.32% ± 0.56 | -0.6%, -0.5% | +0.9%, -0.2% |
+| (p) without the lags and the lag-aligned loss | +0.29% ± 0.55 | 20 of 52 | -0.32% ± 0.56 | -0.6%, -0.5% | +0.9%, -0.2% |
 | (e) channel-independent base | +3.58% ± 0.96 | 8 of 52 | +4.30% ± 1.25 | +0.7%, -0.3% | +5.4%, +7.2% |
 | (f) without the lead-lag transfer | -0.81% ± 0.36 | 32 of 52 | -1.39% ± 0.59 | -0.6%, -1.0% | -0.9%, -1.6% |
 | (i) random neighbours | +0.30% ± 0.47 | 25 of 52 | -0.11% ± 0.46 | -0.5%, +0.0% | +0.8%, -0.2% |
 | (j) with the attention over all variables | +0.48% ± 0.23 | 19 of 52 | -0.07% ± 0.37 | +0.2%, -0.6% | +0.7%, +0.3% |
 | (g) the mixer without the lag embeddings | -0.09% ± 0.08 | 30 of 52 | -0.16% ± 0.12 | -0.2%, -0.2% | +0.0%, -0.1% |
 | (h) the transfer at lag 0 | -0.69% ± 0.46 | 33 of 52 | -1.49% ± 0.60 | -0.4%, -0.5% | -0.9%, -2.1% |
+| (r) the transfer with one tap per pair, at its peak lag | -0.78% ± 0.45 | 31 of 52 | -1.10% ± 0.70 | -0.4%, -0.0% | -1.0%, -1.8% |
 | (m) without the lag-aligned loss | +1.27% ± 0.52 | 13 of 52 | +1.82% ± 0.52 | +0.2%, +0.8% | +2.0%, +2.4% |
+| (q) the lag-aligned loss on the same pairs at lag 0 | +0.08% ± 0.09 | 26 of 52 | -0.07% ± 0.13 | +0.2%, +0.1% | +0.0%, -0.2% |
 | (a) without the closed-form anchor | +8.30% ± 2.32 | 4 of 52 | +7.84% ± 2.49 | +1.9%, +2.5% | +12.3%, +11.2% |
 | (b) the anchor trained with the rest | +1.12% ± 0.55 | 15 of 52 | +2.20% ± 0.93 | +0.3%, +0.5% | +1.6%, +3.2% |
 | (c) the daily cycle | +2.63% ± 1.26 | 20 of 52 | +0.64% ± 1.48 | -0.6%, -1.6% | +4.6%, +2.1% |
@@ -1142,33 +1147,46 @@ Exchange) and with many (the other eight):
   PEMS, may be why. The attention over all variables (j) brings nothing on top.
 - **The lag-aligned loss helps** (m): 1.3% on validation and 1.8% on test. FreDF's loss (l), the weights by lead time
   (k) and the supervision of the base forecast (n) add less.
-- **The lags do not pay.** Without any use of them (p) the errors change by +0.29% ± 0.55 on validation and -0.32% ±
-  0.56 on test. The embeddings of the lags in the mixer (g) make no difference, and the transfer is better at lag 0 (h).
-  What is left is the loss, whose lags (q) tests.
+- **The lags do not pay.** Three parts use them, and with every lag at zero none gets measurably worse: the mixer (g)
+  -0.09% ± 0.08, the transfer (h) -0.69% ± 0.46, the loss (q) +0.08% ± 0.09 on validation. So the loss needs the pairs,
+  not their lags: without it (m) the error is 1.19% ± 0.51 higher than with it at lag 0. Without the lags and the loss (p)
+  the errors change by +0.29% ± 0.55 on validation and -0.32% ± 0.56 on test.
 - **The transfer raises the error.** Without it (f) the validation MSE is 0.8% lower and the test MSE 1.4%. In place of
   the mixer it helps a little ((e) against (o): -0.64% ± 0.60 on validation); beside the mixer, which reads the same
-  windows, it adds errors, most of them with its lags: at lag 0 it is neutral ((h) against (f): +0.13% ± 0.22). By the
-  rule that chose the configuration, (f) should replace it. Its mean rank in the comparison of the paper would be 3.8 by
-  the MSE and 3.6 by the MAE, instead of 4.2 and 4.1. The defaults keep the transfer until (r) has run, which keeps the
-  lags of the transfer without its seven kernels per pair.
+  windows, it adds errors. Its seven kernels per pair do so, not the reading of the neighbours' moves as such: with one
+  tap per pair it is level with no transfer, at the peak lag ((r) against (f): +0.04% ± 0.21) as at lag 0 ((h) against
+  (f): +0.13% ± 0.22). Repairs of the kernels tried on the CPU on four settings (no gradient to the base forecast, a tenth
+  of the learning rate, positive lags only) did not do as well as one tap per pair on average.
+- **By the rule that chose the configuration**, (f) would replace it: of `v4`, (f), (h) and (r) it has the lowest mean
+  validation MSE, with (r) and (h) level with it. Its mean rank in the comparison of the paper would be 3.8 by the MSE and
+  3.6 by the MAE, instead of 4.2 and 4.1. The configuration was fixed before the ablation, and the paper examines the
+  model with every use of the lags in it, so the defaults stay as they are; the paper gives the ranks of both.
 
-**A lighter transfer, tested on the CPU.** The validation MSE on four settings (one thread, seed 2021; ETTm2 validated
-every 200 steps):
+**By lead time** (`leads.tsv` in `results.zip`; `python scripts/experiment_tables.py leads` has every variant, the test
+split and all datasets). A lag of `d` steps shows what a leader has already done for the first `d` steps of a forecast
+only, so the lags should help there if anywhere. The change of the validation MSE against `v4`, the mean ± its standard
+error over the datasets: on the left the eight datasets with 21 or more variables, on the right the variables with a
+neighbour that leads them by at least that many steps:
 
-| Transfer | ETTm2 96 | ETTh1 96 | ETTh2 336 | Exchange 192 |
-| --- | ---: | ---: | ---: | ---: |
-| the default: seven kernels per pair | 0.1175 | 0.6683 | 0.3557 | 0.2064 |
-| none (f) | 0.1176 | 0.6657 | 0.3477 | 0.2182 |
-| one tap per pair at lag 0 (h) | 0.1170 | 0.6558 | 0.3484 | 0.2071 |
-| one tap per pair at its peak lag (r) | 0.1165 | 0.6563 | 0.3510 | 0.2071 |
-| the kernels, without their gradient to the base forecast | 0.1178 | 0.6650 | 0.3561 | 0.2134 |
-| the kernels, their coefficients at a tenth of the learning rate | | 0.6644 | 0.3532 | 0.2094 |
-| the kernels at positive lags only | | 0.6765 | 0.3489 | 0.2178 |
+| Steps | (o) no neighbours | (h) transfer at lag 0 | (q) loss at lag 0 | (r) against (h) | Led: (o) | Led: (h) | Led: (q) | Led: (r) against (h) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | +3.6% ± 1.1 | -0.2% ± 0.2 | +0.2% ± 0.2 | +0.3% ± 0.4 | +1.8% ± 1.3 | -0.7% ± 0.6 | -0.4% ± 0.4 | +0.3% ± 0.3 |
+| 2 | +4.0% ± 1.2 | -0.4% ± 0.3 | +0.1% ± 0.2 | +0.0% ± 0.2 | +1.6% ± 1.1 | -1.0% ± 0.5 | -0.4% ± 0.3 | +0.2% ± 0.2 |
+| 3 | +4.4% ± 1.6 | -0.5% ± 0.4 | -0.1% ± 0.1 | -0.0% ± 0.1 | +2.0% ± 1.1 | -0.7% ± 0.5 | -0.2% ± 0.2 | +0.1% ± 0.2 |
+| 4-6 | +5.4% ± 2.1 | -0.4% ± 0.5 | -0.1% ± 0.1 | -0.1% ± 0.1 | +2.7% ± 1.4 | -0.7% ± 0.6 | -0.2% ± 0.2 | +0.0% ± 0.2 |
+| 7-12 | +6.7% ± 2.5 | -0.6% ± 0.8 | +0.0% ± 0.1 | -0.3% ± 0.2 | +3.4% ± 2.0 | -0.9% ± 0.9 | -0.1% ± 0.3 | -0.1% ± 0.3 |
+| 13-24 | +7.7% ± 2.2 | -0.8% ± 1.1 | +0.1% ± 0.2 | -0.4% ± 0.2 | +4.6% ± 3.5 | -1.0% ± 1.3 | +0.1% ± 0.3 | -0.1% ± 0.3 |
+| 25-48 | +8.6% ± 2.0 | -0.9% ± 1.3 | +0.1% ± 0.1 | -0.4% ± 0.4 | +7.0% ± 6.4 | -1.4% ± 2.0 | +0.0% ± 0.3 | +0.4% ± 0.5 |
+| 49-96 | +7.5% ± 1.4 | -0.7% ± 0.6 | +0.3% ± 0.4 | -0.6% ± 0.5 |  |  |  |  |
 
-One tap per pair, at either lag, does better than the kernels on three of the four settings and better than no transfer on
-three; none of the repairs of the kernels does as well on average. The four settings do not decide between (h) and (r):
-on Exchange every pair peaks at lag 0, so there the two are the same model. Over all 52 settings on the GPU, (h) is level
-with (f), so what (r) gains has to come from the lags; PEMS, where they matter most, is too slow for the CPU.
+- **The neighbours' gain grows with the lead time** instead of fading where the lags end, so it does not come from
+  moves that have already been observed.
+- **The lags do not help where they could.** Neither over all variables nor over the led ones does a zero lag raise the
+  error by more than 0.3%, and the lag of the transfer alone, (r) against (h), changes it by at most 0.6%, up or down.
+- **One exception.** Three radiation variables of Weather count as led by up to 47 steps, through a correlation of 0.1
+  with the temperature of the logger. There the kernels over many lags do help: from step 7 on, the MSE is 3% to 5% higher
+  on validation and 6% to 9% higher on test without the transfer. On PEMS08 the led variables do better without the lags:
+  8% to 18% on validation from step 7 on with the transfer at lag 0.
 
 ### Hyperparameter sensitivity
 
@@ -1270,10 +1288,10 @@ them (`ci`) a step takes a fifth of the time.
 
 `analysis` runs `scripts/shrink_check.py` (the validation and test MSE of the checkpoints of `v4` at `kappa` 0, 5, 10,
 15, 20, 30 and 50, without training again), `scripts/attention_check.py` (the attention of the mixer on the variable
-itself, on the core token and on every lag bucket of its neighbours) and, on `v4` and the variants (p), (o), (f), (h),
-(r) and (q), `scripts/lead_check.py`: the validation and test MSE by lead time, over all variables and over those with a
-neighbour that leads them by at least that many steps. A lag of `d` steps can help at the first `d` steps of a forecast
-only, which a mean over the horizon hides. `python scripts/experiment_tables.py leads` compares the variants with `v4`.
+itself, on the core token and on every lag bucket of its neighbours) and, on `v4` and the variants (p), (s), (o), (f),
+(h), (r) and (q) that have been trained, `scripts/lead_check.py`: the validation and test MSE by lead time, over all
+variables and over those with a neighbour that leads them by at least that many steps ([Ablation](#ablation) has the
+results). `python scripts/experiment_tables.py leads` compares the variants with `v4`.
 `seeds` trains the configuration on all 52 settings with the seeds 2022 to 2025, for the spread of the main results over
 seeds.
 
@@ -1542,7 +1560,7 @@ loss = forecast_loss(y, target, 0.8) + model.extra_loss(x, y, target)   # + dn_a
 | `results_gpu_v3b.tsv` | GPU runs of the third version again (`v3`) and of the defaults before the current ones (`fredf`) |
 | `results_gpu_v4.tsv` | GPU runs of the current defaults (`v4`; on Weather its last rows are those of `clock`), the daily cycle (`day`), all variables (`global`) and Weather under the data rules (`sentinel`: the first, `clock`: both); of a setting the last row counts |
 | `results_gpu_v5.tsv` | GPU runs of the other variants of the ablation (`abl_<letter>`), 52 settings each; of a setting the last row counts |
-| `results.zip` | the files of `results/` of 23 December 2026: the GPU runs from the third version on, the curve of `kappa`, the attention, the sensitivity, the robustness and the efficiency |
+| `results.zip` | the files of `results/` of 23 December 2026: the GPU runs from the third version on, the curve of `kappa`, the attention, the error by lead time, the sensitivity, the robustness and the efficiency |
 
 ## Notes
 
