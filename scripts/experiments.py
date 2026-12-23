@@ -1,10 +1,10 @@
 """The experiments of the paper beyond the main results, each a list of jobs run on a pool of GPUs.
 
-    python scripts/experiments.py ablation --gpus 0,1,2,3             the 15 ablation variants, every dataset and horizon
+    python scripts/experiments.py ablation --gpus 0,1,2,3             the 17 ablation variants, every dataset and horizon
     python scripts/experiments.py sensitivity --gpus 0,1 --para 2     one hyperparameter at a time, horizon 96
     python scripts/experiments.py robustness --gpus 0                 perturbed test inputs on the trained runs (no training)
     python scripts/experiments.py efficiency --gpus 0                 the cost, one job at a time on one GPU
-    python scripts/experiments.py analysis --gpus 0                   the curve of kappa and the lag attention of v4 (no training)
+    python scripts/experiments.py analysis --gpus 0                   kappa, the lag attention, the error by lead time (no training)
     python scripts/experiments.py seeds --gpus 0,1                    (optional) the configuration with four more seeds
     python scripts/experiments.py ablation --variants o p --datasets ETTh1 PEMS08 --dry_run     only print the jobs
 
@@ -19,8 +19,10 @@ only, so a Weather result from before them does not count as done and is compute
 
 - ablation (--variants, default ABLATION_ORDER): one part of the configuration changed per variant (ABLATION; the
   paper's Table 2 and its appendix), every dataset (--datasets) at its four horizons; rows in --ablation_file with the
-  label abl_<letter>. (o) and (p) take away each of the two contributions whole, the neighbours and their lags; the
-  variants are trained in the order of the tables (ABLATION_GROUPS), so the ones the paper needs most finish first.
+  label abl_<letter>. (o) and (p) take away each of the two contributions whole, the neighbours and their lags; (q) is
+  the control of (m), the lag-aligned loss on the same pairs at lag 0, and (r) a lighter transfer, one tap per pair at
+  its peak lag. The variants are trained in the order of the tables (ABLATION_GROUPS), so the ones the paper needs most
+  finish first.
   Variants c and j have their rows in --base_file, beside the configuration (labels day and global). Variant k, without
   the lead-time shrinkage, needs no training: analysis gives it as kappa 0 on the checkpoints of v4 (--variants k trains
   the configuration with --dn_shrink 0 instead, whose early stopping then sees the unshrunk validation MSE).
@@ -36,8 +38,9 @@ only, so a Weather result from before them does not count as done and is compute
   tested) on ETTm1 96, Weather 96, ECL 336 and PEMS08 12, the settings of its efficiency runs of the baselines; and, at
   batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first 100, 200 and 400 variables and all of them,
   for DLTNet and three variants (global, dense, ci). Rows in --efficiency_file.
-- analysis: scripts/shrink_check.py (kappa 0 to 50) and scripts/attention_check.py on the runs v4 of --base_file;
-  results/kappa_v4.tsv and results/attention_v4.tsv.
+- analysis: scripts/shrink_check.py (kappa 0 to 50) and scripts/attention_check.py on the runs v4 of --base_file, and
+  scripts/lead_check.py, the error by lead time, on v4 and the variants of LEAD_LABELS that have been trained;
+  results/kappa_v4.tsv, results/attention_v4.tsv and results/leads.tsv.
 - seeds: the configuration on every dataset and horizon with the seeds --seeds (default 2022 to 2025), label v4, rows in
   results/results_gpu_v4_seeds.tsv: the spread over seeds of the main results.
 """
@@ -78,9 +81,11 @@ ABLATION = {                                                           # letter:
     "o": (["--dn_backbone", "ci", "--dn_transfer", "none"], "without the neighbours: no path between the variables (e and f)"),
     "p": (["--dn_mixer_lags", "0", "--dn_transfer", "lag0", "--lag_loss", "0"],
           "without the lags: the neighbours at lag 0 in the mixer and the transfer, no lag-aligned loss (g, h and m)"),
+    "q": (["--lag_loss_lags", "zero"], "the lag-aligned loss on the same pairs at lag 0"),
+    "r": (["--dn_transfer", "shift"], "the transfer with one tap per pair, at its peak lag"),
 }
 IN_V4 = {"c": "day", "j": "global"}                                    # variants run with the configuration: labels in its file
-ABLATION_GROUPS = "o p e f i j g h m a b c d k l n".split()            # both contributions; the neighbours; the lags; the anchor; the rest
+ABLATION_GROUPS = "o p e f i j g h r m q a b c d k l n".split()        # both contributions; the neighbours; the lags; the anchor; the rest
 ABLATION_ORDER = [v for v in ABLATION_GROUPS if v != "k"]                # trained by default, in this order (k: analysis)
 SWEEPS = {                                                             # option of run.py: values (the configuration's among them)
     "dlt_k": (2, 4, 8, 16),
@@ -102,6 +107,7 @@ EFFICIENCY_SCALING = (("PEMS07", 96), ("Traffic", 96))
 EFFICIENCY_VARS = (100, 200, 400, 0)
 EFFICIENCY_VARIANTS = ("dltnet", "global", "dense", "ci")
 KAPPAS = (5, 10, 15, 20, 30, 50)
+LEAD_LABELS = ("v4", "abl_p", "abl_o", "abl_f", "abl_h", "abl_r", "abl_q")   # the runs whose error by lead time is measured
 DEFAULTS = vars(parse_args(["--dataset", "ETTh1"]))
 
 
@@ -203,7 +209,7 @@ class Plan:
     def ablation(self):
         o = self.o
         fields = ("des", "dataset", "pred_len", "seed")
-        done = done_keys(o.ablation_file, fields) | done_keys(existing(o.base_file), fields)
+        done = done_keys(existing(o.ablation_file), fields) | done_keys(existing(o.base_file), fields)
         for v in o.variants:
             path, label = (o.base_file, IN_V4[v]) if v in IN_V4 else (o.ablation_file, "abl_" + v)
             for ds in o.datasets or ALL:
@@ -292,6 +298,19 @@ class Plan:
             if need:
                 cmd = self.script(script, ["--file", path, "--des", "v4"] + extra + ["--dataset"] + need + ["--device", o.device, "--out", out])
                 self.add("analysis", "{} v4 {}".format(name, " ".join(need) if len(need) < len(ALL) else "(every dataset)"), cmd, name + "_v4")
+        from lead_check import SPLITS, scored                             # noqa: E402
+        out = os.path.join("results", "leads.tsv")
+        for label in LEAD_LABELS:
+            path = existing(o.ablation_file if label.startswith("abl_") else o.base_file)
+            if not os.path.exists(path):
+                continue
+            path, runs = self.runs(label)
+            runs = {k: r for k, r in runs.items() if k[0] in (o.datasets or ALL) and not superseded(r)}
+            done = scored(out, runs, SPLITS)
+            need = [d for d in ALL if any(k[0] == d and any((label,) + k + (s,) not in done for s in SPLITS) for k in runs)]
+            if need:
+                cmd = self.script("lead_check.py", ["--file", path, "--des", label, "--dataset"] + need + ["--device", o.device, "--out", out])
+                self.add("analysis", "leads {} {}".format(label, " ".join(need) if len(need) < len(ALL) else "(every dataset)"), cmd, "leads_" + label)
 
     def seeds(self):
         o = self.o
@@ -361,7 +380,7 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", default=None, help="sensitivity: 2021; seeds: 2022 2023 2024 2025")
     parser.add_argument("--labels", nargs="+", default=["v4"], help="robustness: labels of the trained runs")
     parser.add_argument("--base_file", help="the runs of the configuration (default results/results_gpu_v4.tsv, else the copy at the root)")
-    parser.add_argument("--ablation_file", help="default results/results_gpu_v5.tsv")
+    parser.add_argument("--ablation_file", help="the runs of the variants (default results/results_gpu_v5.tsv, else the copy at the root)")
     parser.add_argument("--sensitivity_file", help="default results/sensitivity.tsv")
     parser.add_argument("--robustness_file", help="default results/robustness.tsv")
     parser.add_argument("--efficiency_file", help="default results/efficiency.tsv")
@@ -379,11 +398,12 @@ def main():
     os.chdir(ROOT)
     if o.seeds is None:
         o.seeds = [2022, 2023, 2024, 2025] if o.experiment == "seeds" else [2021]
-    copy = existing(o.base_file)
-    if copy != o.base_file and not o.dry_run:                          # new rows of the base file go into results/, not into the copy
-        os.makedirs(os.path.dirname(o.base_file) or ".", exist_ok=True)
-        shutil.copyfile(copy, o.base_file)
-        print("{} starts as a copy of {}".format(o.base_file, copy))
+    for path in (o.base_file, o.ablation_file):                        # new rows of these files go into results/, not into the copy
+        copy = existing(path)
+        if copy != path and not o.dry_run:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            shutil.copyfile(copy, path)
+            print("{} starts as a copy of {}".format(path, copy))
     plan = Plan(o, take_over(existing(o.base_file), o.dry_run))
     getattr(plan, o.experiment)()
     gpus = [g.strip() for g in o.gpus.split(",") if g.strip()]

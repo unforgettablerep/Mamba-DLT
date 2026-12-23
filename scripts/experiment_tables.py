@@ -6,11 +6,13 @@
     python scripts/experiment_tables.py efficiency     the cost beside the baselines of the paperlib framework; the scaling
     python scripts/experiment_tables.py seeds          the spread of the main results over seeds
     python scripts/experiment_tables.py kappa          the curve of kappa on the checkpoints of v4
+    python scripts/experiment_tables.py leads          the variants against the configuration by lead time
 
 The files are those that scripts/experiments.py writes (results/ by default; --base_file the runs of the configuration,
 results_gpu_v4.tsv at the repository root or under results/). A test MSE per dataset is the mean over its horizons, as
 in the main results; a change between two runs is the mean over the settings of the relative change, the rule by which
-the configuration was selected (validation decides, test is shown). Every file is read with the last row of a key.
+the configuration was selected (validation decides, test is shown); the ablation also gives its standard error over the
+datasets. Every file is read with the last row of a key.
 --without leaves datasets out of every table and its means: does a conclusion hang on one dataset? The data rules of
 run.py became defaults after the first runs, so the Weather results from before them are left out, and a line under the
 table says how many; a variant without a new Weather run is compared on the other 48 settings.
@@ -124,11 +126,26 @@ def dataset_mse(rows, dataset, key="mse"):
     return None if None in vals else sum(vals) / len(vals)
 
 
+def relative(new, base, key="val_mse", base_key=None):
+    """{setting: relative change in %} over the settings of both"""
+    common = [s for s in new if s in base and num(new[s].get(key)) and num(base[s].get(base_key or key))]
+    return {s: 100 * (num(new[s][key]) / num(base[s][base_key or key]) - 1) for s in common}
+
+
 def changes(new, base, key="val_mse", base_key=None):
     """(mean relative change in %, lower on, settings) over the settings of both"""
-    common = [s for s in new if s in base and num(new[s].get(key)) and num(base[s].get(base_key or key))]
-    d = [100 * (num(new[s][key]) / num(base[s][base_key or key]) - 1) for s in common]
+    d = list(relative(new, base, key, base_key).values())
     return (mean(d), sum(x < 0 for x in d), len(d)) if d else (None, 0, 0)
+
+
+def standard_error(new, base, key="val_mse", base_key=None):
+    """the standard error of the mean relative change, over the means of the datasets: the horizons of a dataset share their
+    data, so the datasets are the independent units (None with fewer than two)"""
+    by = defaultdict(list)
+    for (ds, _), x in relative(new, base, key, base_key).items():
+        by[ds].append(x)
+    means = [mean(v) for v in by.values()]
+    return statistics.stdev(means) / len(means) ** 0.5 if len(means) > 1 else None
 
 
 def ablation(o):
@@ -139,11 +156,16 @@ def ablation(o):
     datasets = [d for d in ALL if dataset_mse(base, d) is not None]
     header = ["Variant"] + datasets + ["Δval", "lower", "Δtest", "settings"]
     rows = [["DLTNet ({})".format(o.base)] + [f4(dataset_mse(base, d)) for d in datasets] + ["0", DASH, "0", str(len(base))]]
+
+    def change(var, ref, key):
+        se = standard_error(var, ref, key)
+        return pct(changes(var, ref, key)[0]) + ("" if se is None else " ± {:.2f}".format(se))
+
     missing = []
     for letter in ABLATION_GROUPS:
         what = ABLATION[letter][1]
         label = IN_V4.get(letter, "abl_" + letter)
-        var = runs(base_file if letter in IN_V4 else o.file, label)
+        var = runs(base_file if letter in IN_V4 else base_path(o.file), label)
         name = "({}) {}".format(letter, what)
         if not var and letter == "k":                                     # without training: kappa 0 on the checkpoints of v4
             kap = kappa_rows(o)
@@ -156,11 +178,12 @@ def ablation(o):
         if not var:
             missing.append(letter)
             continue
-        dv, lower, n = changes(var, ref)
-        dt = changes(var, ref, "mse")[0]
-        rows.append([name] + [f4(dataset_mse(var, d)) for d in datasets] + [pct(dv), "{} of {}".format(lower, n), pct(dt), str(n)])
+        _, lower, n = changes(var, ref)
+        rows.append([name] + [f4(dataset_mse(var, d)) for d in datasets] + [change(var, ref, "val_mse"), "{} of {}".format(lower, n),
+                                                                            change(var, ref, "mse"), str(n)])
     print("Test MSE per dataset (mean over its horizons); Δval, Δtest: the mean relative change against DLTNet over the "
-          "settings both have (positive: worse); lower: the settings with a lower validation MSE.\n")
+          "settings both have (positive: worse), ± its standard error over the means of the datasets; lower: the settings "
+          "with a lower validation MSE.\n")
     print(table(header, rows))
     if missing:
         print("\nNot run yet: {}.".format(", ".join("({}) {}".format(v, ABLATION[v][1]) for v in missing)))
@@ -356,6 +379,42 @@ def kappa(o):
     print(table(["kappa"] + datasets + ["val", "test"], out))
 
 
+def leads(o):
+    """by lead time: where do the neighbours and their lags help?"""
+    rows = last_rows(o.leads_file, ("label", "dataset", "pred_len", "split", "first"))
+    labels = o.labels or list(dict.fromkeys(k[0] for k in rows if k[0] != o.base))
+    kept = {}
+    for label in [o.base] + labels:
+        path = base_path(o.ablation_file if label.startswith("abl_") else o.base_file)
+        kept.update(of_today({k: r for k, r in rows.items() if k[0] == label}, last_runs(path, label), "the errors by lead time", lambda r: r["test_mse"]))
+    if not any(k[0] == o.base for k in kept):
+        raise SystemExit("no rows of label {} in {}".format(o.base, o.leads_file))
+    print("The change of the MSE against {} at the lead times h of every band: the mean over the datasets of the mean over their "
+          "horizons (positive: worse than {}). led: the variables that a neighbour leads by at least h steps, and their share of "
+          "the errors; rest: the others.".format(o.base, o.base))
+    for label in labels:
+        lines = []
+        for first in sorted({int(k[4]) for k in kept if k[0] == label}):
+            cells, share, last = [], defaultdict(list), None
+            for split in ("val", "test"):
+                for key in ("mse", "mse_led", "mse_rest"):
+                    by = defaultdict(list)
+                    for (lab, ds, h, sp, f), r in kept.items():
+                        ref = kept.get((o.base, ds, h, sp, f))
+                        if lab == label and sp == split and int(f) == first and ref:
+                            last = r["last"]
+                            if key == "mse":
+                                share[ds].append(num(r["led"]))
+                            if num(r[key]) and num(ref[key]):
+                                by[ds].append(100 * (num(r[key]) / num(ref[key]) - 1))
+                    cells.append(pct(mean([mean(v) for v in by.values()])))
+            band = str(first) if str(first) == last else "{}-{}".format(first, last)
+            lines.append([band, str(len(share)), "{:.0%}".format(mean([mean(v) for v in share.values()]) or 0)] + cells)
+        name = ABLATION[label[4:]][1] if label.startswith("abl_") and label[4:] in ABLATION else ""
+        print("\n**{}{}**\n".format(label, ": " + name if name else ""))
+        print(table(["h", "datasets", "led", "val", "val, led", "val, rest", "test", "test, led", "test, rest"], lines))
+
+
 def f2(x):
     x = num(x)
     return DASH if x is None else "{:.2f}".format(x)
@@ -368,13 +427,14 @@ def f0(x):
 
 def main():
     parser = argparse.ArgumentParser(description="Markdown tables of the experiments of scripts/experiments.py")
-    parser.add_argument("table", choices=["ablation", "sensitivity", "robustness", "efficiency", "seeds", "kappa"])
+    parser.add_argument("table", choices=["ablation", "sensitivity", "robustness", "efficiency", "seeds", "kappa", "leads"])
     parser.add_argument("--file", default="", help="the result file (default: the one of the experiment)")
     parser.add_argument("--base_file", default=os.path.join(ROOT, "results", "results_gpu_v4.tsv"))
     parser.add_argument("--base", default="v4", help="label of the configuration")
     parser.add_argument("--kappa_file", default=os.path.join(ROOT, "results", "kappa_v4.tsv"))
-    parser.add_argument("--ablation_file", default=os.path.join(ROOT, "results", "results_gpu_v5.tsv"), help="robustness: the runs of abl_*")
-    parser.add_argument("--labels", nargs="+", default=None, help="robustness: these labels only")
+    parser.add_argument("--leads_file", default=os.path.join(ROOT, "results", "leads.tsv"))
+    parser.add_argument("--ablation_file", default=os.path.join(ROOT, "results", "results_gpu_v5.tsv"), help="robustness, leads: the runs of abl_*")
+    parser.add_argument("--labels", nargs="+", default=None, help="robustness, leads: these labels only")
     parser.add_argument("--baselines", default="", help="efficiency: output/efficiency/results_by_dataset of the paperlib framework")
     parser.add_argument("--files", nargs="+", default=[os.path.join(ROOT, "results", "results_gpu_v4.tsv"),
                                                        os.path.join(ROOT, "results", "results_gpu_v4_seeds.tsv")])

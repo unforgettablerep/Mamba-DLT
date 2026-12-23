@@ -50,6 +50,8 @@ def add_common_args(parser):
     g.add_argument("--weight_decay", type=float, default=0.0, help="AdamW's decoupled weight decay of the trained parameters; 0: Adam")
     g.add_argument("--lag_loss", type=float, default=0.5,
                    help="weight a of the lag-aligned residual loss: (1 - a) MSE + a mean |e_i(t) - e_j(t - tau_ij)| over the selected pairs; 0 = off")
+    g.add_argument("--lag_loss_lags", default="peak", choices=["peak", "zero"],
+                   help="offsets of the lag-aligned loss: peak, every pair at its peak lag; zero (ablation): the same pairs at lag 0")
 
     g = parser.add_argument_group("run")
     g.add_argument("--device", type=str, default="auto", choices=["auto", "cpu", "cuda"], help="auto: CUDA when available")

@@ -22,15 +22,16 @@ def checkpoint_name(args):
 class Experiment:
     """Training, validation and test of DLTNet on one dataset and horizon.
 
-    Training loss: (1 - a) L + a L_lag (--lag_loss a; the pairs and lags of the model's neighbours) + the model's
-    extra_loss (--dn_aux x L of the base forecast), with L = (1 - b) MSE + b mean |F(e)| (--freq_loss b, 0.8; 0: the MSE),
-    F the orthonormal DFT of the error e over the horizon (FreDF; src/utils/losses.py forecast_loss). --weight_decay: AdamW's decoupled weight decay on the
-    trained parameters (the anchor stays fixed). Early stopping on the validation MSE over every validation window,
-    checked after every epoch and, with --val_steps N, every N steps (the patience stays in epochs); the best checkpoint
-    is tested. --warmup 1 raises the learning rate linearly from 0 over the first epoch (of each stage). With the anchor
-    (--dn_anchor probe) its cycle and linear map train at --dn_anchor_lr times the rate (0: fixed), and its validation
-    loss is printed as epoch 0 (not a checkpoint). --dn_train twostage (validation guard): stage 1 trains the base with
-    the transfer closed, stage 2 the transfer alone on the frozen base, kept only if it lowers the validation loss.
+    Training loss: (1 - a) L + a L_lag (--lag_loss a; the pairs and lags of the model's neighbours, or the same pairs at
+    lag 0 with --lag_loss_lags zero) + the model's extra_loss (--dn_aux x L of the base forecast), with L = (1 - b) MSE +
+    b mean |F(e)| (--freq_loss b, 0.8; 0: the MSE), F the orthonormal DFT of the error e over the horizon (FreDF;
+    src/utils/losses.py forecast_loss). --weight_decay: AdamW's decoupled weight decay on the trained parameters (the
+    anchor stays fixed). Early stopping on the validation MSE over every validation window, checked after every epoch
+    and, with --val_steps N, every N steps (the patience stays in epochs); the best checkpoint is tested. --warmup 1
+    raises the learning rate linearly from 0 over the first epoch (of each stage). With the anchor (--dn_anchor probe)
+    its cycle and linear map train at --dn_anchor_lr times the rate (0: fixed), and its validation loss is printed as
+    epoch 0 (not a checkpoint). --dn_train twostage (validation guard): stage 1 trains the base with the transfer closed,
+    stage 2 the transfer alone on the frozen base, kept only if it lowers the validation loss.
     """
 
     def __init__(self, args):
@@ -45,12 +46,16 @@ class Experiment:
         self.info = {}
 
     def _loss_pairs(self):
+        """the pairs of the lag-aligned loss: the neighbours [C, k] of the model and their peak lags, or lag 0 for all of
+        them (--lag_loss_lags zero, the control: do the lags matter, or only the pairs?)"""
         net, args = self.model, self.args
         if hasattr(net, "idx"):
-            return net.idx, net.lag
-        k = max(1, min(args.dlt_k, args.enc_in - 1))                    # the base alone: the same selection as the model's
-        idx, lag = select_neighbours(self.data["train"].values, k, args.dlt_L, args.dlt_ccf_len, mode=args.dlt_neighbours, seed=args.seed)
-        return idx.to(self.device), lag.to(self.device)
+            idx, lag = net.idx, net.lag
+        else:                                                          # the base alone: the same selection as the model's
+            k = max(1, min(args.dlt_k, args.enc_in - 1))
+            idx, lag = select_neighbours(self.data["train"].values, k, args.dlt_L, args.dlt_ccf_len, mode=args.dlt_neighbours, seed=args.seed)
+            idx, lag = idx.to(self.device), lag.to(self.device)
+        return idx, torch.zeros_like(lag) if args.lag_loss_lags == "zero" else lag
 
     def _train_epoch(self, loader, optimizer, criterion, epoch, warm=False, check=None):
         """one epoch; check(step) is called every --val_steps steps inside the epoch and returns True to stop early.
