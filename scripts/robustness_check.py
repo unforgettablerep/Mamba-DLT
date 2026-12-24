@@ -1,4 +1,4 @@
-"""DLTNet on perturbed look-back windows, on finished runs, without training again (zero-shot robustness).
+"""CloCo on perturbed look-back windows, on finished runs, without training again (zero-shot robustness).
 
     python scripts/robustness_check.py --file results/v6/main.tsv --des v6 --device cuda --out results/v6/robustness.tsv
     python scripts/robustness_check.py --file results/v6/main.tsv --des v6 --dataset ETTm1 --modes noise --noise 0.1 0.3
@@ -19,7 +19,7 @@ measured on the standardised scale, as in training. The modes:
   values of d steps earlier (the first d steps repeat its first value), so that a variable and its neighbours are out of
   step.
 Each window draws its own perturbation. The draws come from generators seeded by --seed, the dataset, the horizon, the
-mode and the level, not by the label, so that runs of different labels (DLTNet and its ablation variants) are scored on
+mode and the level, not by the label, so that runs of different labels (CloCo and its ablation variants) are scored on
 the same perturbed windows when --batch is the same. Prints one line per setting and mode; with --out appends one row
 per setting, mode and level (mode clean: the clean windows) to that tab-separated file, and skips the settings it holds
 already for the run (the clean MSE of its rows is the test MSE of the run; rows of an earlier run of the setting do not
@@ -121,7 +121,7 @@ def scored(path, runs, seed, batch):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="DLTNet on perturbed look-back windows (finished runs, no training)")
+    parser = argparse.ArgumentParser(description="CloCo on perturbed look-back windows (finished runs, no training)")
     add_run_options(parser, os.path.join(ROOT, "results", LABEL, "main.tsv"))
     parser.add_argument("--modes", nargs="+", default=list(MODES), choices=MODES)
     for mode in MODES:

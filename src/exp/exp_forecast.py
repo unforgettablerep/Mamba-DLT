@@ -7,7 +7,7 @@ import torch.nn as nn
 from torch import optim
 
 from src.data_provider.data_loader import load_splits, make_loader
-from src.model.DLTNet import Model
+from src.model.CloCo import Model
 from src.utils.losses import forecast_loss, pair_loss
 from src.utils.metrics import StreamMetrics
 from src.utils.tools import EarlyStopping, adjust_learning_rate, pick_device
@@ -19,16 +19,16 @@ def checkpoint_name(args):
 
 
 class Experiment:
-    """Training, validation and test of DLTNet on one dataset and horizon.
+    """Training, validation and test of CloCo on one dataset and horizon.
 
     Training loss: L + --pair_loss x L_pair, with L = (1 - b) MSE + b mean |F(e)| (--freq_loss b, 0.8; 0: the MSE), F the
     orthonormal DFT of the error e over the horizon (FreDF), and L_pair = mean |e_i(t) - e_j(t)| over the neighbours j of
     every variable i (src/utils/losses.py). --weight_decay: AdamW's decoupled weight decay on the trained parameters (the
-    anchor stays fixed). Early stopping on the validation MSE over every validation window, checked after every epoch
-    and, with --val_steps N, every N steps (the patience stays in epochs); the best checkpoint is tested. --warmup 1
-    raises the learning rate linearly from 0 over the first epoch. With the anchor (--dn_anchor probe) its cycle and
-    linear map train at --dn_anchor_lr times the rate (0: fixed), and its validation loss is printed as epoch 0 (not a
-    checkpoint).
+    closed-form forecaster stays fixed). Early stopping on the validation MSE over every validation window, checked after
+    every epoch and, with --val_steps N, every N steps (the patience stays in epochs); the best checkpoint is tested.
+    --warmup 1 raises the learning rate linearly from 0 over the first epoch. With --dn_closed_form probe the cycle and the
+    linear map of the closed-form forecaster train at --dn_closed_form_lr times the rate (0: fixed), and its validation loss
+    is printed as epoch 0 (not a checkpoint).
     """
 
     def __init__(self, args):
@@ -134,21 +134,21 @@ class Experiment:
         return optim.Adam(params, lr=args.learning_rate)
 
     def setup(self):
-        """Before training: the neighbours and the anchor of the training split (model.prepare), the pairs of the pair loss
-        and the optimizer. Returns the optimizer; train() calls it, and scripts/efficiency.py times it."""
+        """Before training: the neighbours and the closed-form forecaster of the training split (model.prepare), the pairs of
+        the pair loss and the optimizer. Returns the optimizer; train() calls it, and scripts/efficiency.py times it."""
         args, net = self.args, self.model
-        net.prepare(self.data["train"])                                # the neighbours and the anchor (training split)
+        net.prepare(self.data["train"])                                # the neighbours and the closed form (training split)
         if args.pair_loss > 0 and net.k > 0:
             self.pairs = net.idx
         params = list(net.parameters())
-        scale = getattr(args, "dn_anchor_lr", 1.0) if net.anchor == "probe" else 1.0
-        if scale != 1.0:                                               # the anchor at its own rate (0: frozen)
-            anchor = {id(p) for p in net.anchor_parameters()}
-            for p in net.anchor_parameters():
+        scale = getattr(args, "dn_closed_form_lr", 1.0) if net.closed_form == "probe" else 1.0
+        if scale != 1.0:                                               # the closed form at its own rate (0: frozen)
+            closed = {id(p) for p in net.closed_form_parameters()}
+            for p in net.closed_form_parameters():
                 p.requires_grad_(scale > 0)
-            groups = [{"params": [p for p in params if id(p) not in anchor]}]
+            groups = [{"params": [p for p in params if id(p) not in closed]}]
             if scale > 0:
-                groups.append({"params": [p for p in params if id(p) in anchor], "lr": args.learning_rate * scale, "lr_scale": scale})
+                groups.append({"params": [p for p in params if id(p) in closed], "lr": args.learning_rate * scale, "lr_scale": scale})
             return self._optimizer(groups)
         return self._optimizer(params)
 
@@ -163,17 +163,17 @@ class Experiment:
         start = time.time()
         every = getattr(args, "val_steps", 0)                          # with --val_steps the patience stays in epochs
         stopper = EarlyStopping(args.patience * ((len(train_loader) - 1) // every + 1 if every > 0 else 1))
-        anchor_val = None
-        if net.anchor == "probe":                                      # the forecast the training starts from (not a checkpoint)
-            anchor_val = self.vali(val_loader, criterion)
-            print("Epoch: 0 (the anchor) | Vali Loss: {:.7f}".format(anchor_val))
+        closed_form_val = None
+        if net.closed_form == "probe":                                 # the forecast the training starts from (not a checkpoint)
+            closed_form_val = self.vali(val_loader, criterion)
+            print("Epoch: 0 (the closed-form forecaster) | Vali Loss: {:.7f}".format(closed_form_val))
         epochs, best_epoch, best_val = self._fit(optimizer, train_loader, val_loader, criterion, path, stopper)
         if stopper.best_score is None:
             print("WARNING: no finite validation loss; the last state is tested" if args.train_epochs else "--train_epochs 0: the initial state is tested")
             torch.save(net.state_dict(), path)
         net.load_state_dict(torch.load(path, map_location=self.device))
-        self.info = {"epochs": epochs, "best_epoch": best_epoch, "anchor_val_mse": anchor_val,   # validation MSE: the anchor's and
-                     "val_mse": best_val if np.isfinite(best_val) else None,                       # the tested checkpoint's
+        self.info = {"epochs": epochs, "best_epoch": best_epoch, "closed_form_val_mse": closed_form_val,     # validation MSE: the closed
+                     "val_mse": best_val if np.isfinite(best_val) else None,                       # form's and the tested checkpoint's
                      "train_secs": round(time.time() - start, 1), "checkpoint": path}
         return net
 

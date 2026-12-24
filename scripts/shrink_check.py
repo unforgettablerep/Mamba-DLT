@@ -8,7 +8,7 @@
 Reads the result rows of the label --des (the last row of every setting), rebuilds every run from the arguments in its
 row, loads its best checkpoint (from the run's --checkpoints, or from --checkpoints) and scores it on the validation and
 the test split without the weights and with the weights of every --kappa: the corrections (the forecast minus the
-anchor's) times n / (n + kappa) at lead h, n = training rows / h. The weights act in validation and test only, so the
+closed form's) times n / (n + kappa) at lead h, n = training rows / h. The weights act in validation and test only, so the
 training of a run is the same with and without them; a run with them picks its checkpoint on the weighted validation
 MSE, which can only lower that MSE further than shown here. Prints the MSE without the weights and the change with each
 kappa for every setting, then the mean changes (the validation decides). With --out it also appends one row per setting
@@ -58,8 +58,8 @@ def main():
     changes = {k: ([], []) for k in kappas[1:]}
     for key in sorted(rows):
         args = run_args(rows[key], opts)
-        if args.dn_anchor != "probe":
-            raise SystemExit("{} {}: --dn_shrink needs --dn_anchor probe".format(*key))
+        if args.dn_closed_form != "probe":
+            raise SystemExit("{} {}: --dn_shrink needs --dn_closed_form probe".format(*key))
         exp = load_run(args)
         val, test = (score(exp.model, exp.data[split], kappas, exp.device, opts.batch) for split in ("val", "test"))
         cells = []

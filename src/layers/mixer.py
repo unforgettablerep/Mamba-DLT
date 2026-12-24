@@ -1,12 +1,12 @@
-"""Neighbour mixer of DLTNet (src/model/DLTNet.py, --dn_backbone mixer): the channel-dependent correction.
+"""Neighbour mixer of CloCo (src/model/CloCo.py, --dn_backbone mixer): the channel-dependent correction.
 
 Every variable is a token: the embedding of its normalised window, as the variate tokens of iTransformer, plus, with the
 cycles (--dn_cycle), an embedding of the segment of its cycle at the phase of the window (the periodic query of TQNet:
 which variable, at which time of the cycle) and, with --dn_stats, an embedding of its window mean, log standard deviation
-and level, 3 tanh(-mean / (3 sd)): where 0 (with the anchor's cycle, the cycle) lies in the normalised window, so that the
-level the per-window normalisation takes out stays visible. A block lets every variable attend to
-    itself and its k neighbours, the variables that move with it (src/layers/DLTNet_neighbours.py); an embedding in the
-    key and value tells the variable itself from its neighbours;
+and level, 3 tanh(-mean / (3 sd)): where 0 (with --dn_closed_form probe, the cycle) lies in the normalised window, so that
+the level the per-window normalisation takes out stays visible. A block lets every variable attend to
+    itself and its k neighbours, the variables that move with it (src/layers/neighbours.py); an embedding in the key and
+    value tells the variable itself from its neighbours;
     a core token: the attention-weighted mean of all variables, for the patterns they share;
     the time-mark tokens (--dn_marks; calendar features of the window, on the datasets with time stamps);
 then a feed-forward layer per token. --dn_attend leaves the core token, the neighbours or both out; with both out (self) every

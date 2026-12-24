@@ -5,13 +5,16 @@ the neighbour mixer, a lag-aligned loss and neighbours chosen over the lags 0 to
 them, and they were removed ([Why the lags were removed](README.md#why-the-lags-were-removed)). This file keeps what was
 measured and decided before that, as it stood in the README of the last version with the lags, commit `a568238`:
 
+- The names are those of its time: the model is called CloCo since 24 December 2026, and what this file calls the anchor
+  is its closed-form forecaster (`--dn_anchor` is `--dn_closed_form` now, `src/layers/DLTNet_anchor.py` is
+  `src/layers/closed_form.py`).
 - "The defaults", "the configuration" and `v4` mean that version here, not today's.
 - The commands ran on the code of their time. `git checkout a568238` brings the last of it back, with its README and
   options; today's scripts read the result files at the repository root as well, but they cannot load the checkpoints.
 - The paper draft of 23 December 2026 (version 0.6) reports these runs.
 
-What today's model took over from these tests: the closed-form anchor and its weekly cycle, FreDF's loss, the shrinkage
-by lead time, the two data rules of Weather and one configuration for every dataset.
+What today's model took over from these tests: the closed-form forecaster with its weekly cycle, FreDF's loss, the
+shrinkage by lead time, the two data rules of Weather and one configuration for every dataset.
 
 Contents:
 

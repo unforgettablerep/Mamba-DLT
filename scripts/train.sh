@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Train and test DLTNet (seed 2021) on one dataset at the horizons of the benchmark, one run after another.
+# Train and test CloCo (seed 2021) on one dataset at the horizons of the benchmark, one run after another.
 #
 #   bash scripts/train.sh ETTh1                       pred_len 96 192 336 720 (PEMS03/04/07/08: 12 24 48 96)
 #   bash scripts/train.sh PEMS04 12 48                only these horizons

@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from experiments import (ABLATION, ALL, CHOICE, DEFAULTS, EFFICIENCY_PROTOCOL, EFFICIENCY_SCALING, EFFICIENCY_VARIANTS, LABEL,  # noqa: E402
                          SENSITIVITY_DATASETS, SENSITIVITY_HORIZON, SWEEPS, horizons, n_vars, sweep_label, value_label)
-from src.utils.results import read_rows, same_run  # noqa: E402
+from src.utils.results import present, read_rows, same_run  # noqa: E402
 
 DASH = "—"
 WITHOUT = set()                                                        # --without: datasets left out of every table and mean
@@ -136,7 +136,7 @@ def ablation(o):
     if not base:
         raise SystemExit("no runs {} in {}".format(LABEL, os.path.join(o.dir, "main.tsv")))
     datasets = [d for d in ALL if dataset_mse(base, d) is not None]
-    rows = [["DLTNet ({})".format(LABEL)] + [f4(dataset_mse(base, d)) for d in datasets] + ["0", DASH, "0", str(len(base))]]
+    rows = [["CloCo ({})".format(LABEL)] + [f4(dataset_mse(base, d)) for d in datasets] + ["0", DASH, "0", str(len(base))]]
 
     def change(changes):
         se = standard_error(changes)
@@ -155,7 +155,7 @@ def ablation(o):
         val, test = relative(var, ref), relative(var, ref, "mse")
         rows.append([what] + [f4(dataset_mse(var, d)) for d in datasets]
                     + [change(val), "{} of {}".format(sum(x < 0 for x in val.values()), len(val)), change(test), str(len(test))])
-    print("Test MSE per dataset (mean over its horizons); Δval, Δtest: the mean relative change against DLTNet over the "
+    print("Test MSE per dataset (mean over its horizons); Δval, Δtest: the mean relative change against CloCo over the "
           "settings both have (positive: worse), ± its standard error over the means of the datasets; lower: the settings "
           "with a lower validation MSE.\n")
     print(table(["Variant"] + datasets + ["Δval", "lower", "Δtest", "settings"], rows))
@@ -301,10 +301,10 @@ def efficiency(o):
           "same GPU only.\n".format(", ".join(gpus) or "none (CPU)"))
     header = ["Model", "Params", "Train (ms/step)", "Inference (ms/batch)", "Memory (MB)", "MSE"]
     for ds, h in EFFICIENCY_PROTOCOL:
-        r = ours.get(("dltnet", ds, str(h), str(n_vars(ds)), "16"))
+        r = ours.get(("default", ds, str(h), str(n_vars(ds)), "16"))
         out = []
         if r:
-            out.append(["DLTNet", r["params"], f2(r["train_ms"]), f2(r["infer_ms"]), f0(r["train_mb"]), f4(num(r["mse"]))])
+            out.append(["CloCo", r["params"], f2(r["train_ms"]), f2(r["infer_ms"]), f0(r["train_mb"]), f4(num(r["mse"]))])
         for b in sorted(base.get((ds, h), []), key=lambda b: b["model"]):
             m = b.get("metrics", {})
             out.append([b["model"], m.get("params", DASH), f2(m.get("train_time_ms_per_iter")), f2(m.get("inference_time_ms_per_iter")),
@@ -419,7 +419,7 @@ def main():
     parser = argparse.ArgumentParser(description="Markdown tables of the experiments of scripts/experiments.py")
     parser.add_argument("table", choices=["ablation", "sensitivity", "robustness", "kappa", "attention", "leads", "efficiency", "seeds"])
     parser.add_argument("--dir", default=os.path.join(ROOT, "results", LABEL), help="folder of the result files (scripts/experiments.py --out_dir)")
-    parser.add_argument("--labels", nargs="+", default=None, help="robustness, leads: these labels only")
+    parser.add_argument("--labels", nargs="+", type=present, default=None, help="robustness, leads: these labels only")
     parser.add_argument("--baselines", default="", help="efficiency: output/efficiency/results_by_dataset of the paperlib framework")
     parser.add_argument("--without", nargs="+", default=[], choices=ALL, help="datasets left out of the tables and their means")
     o = parser.parse_args()

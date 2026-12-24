@@ -1,11 +1,11 @@
-"""The attention of DLTNet's neighbour mixer on finished runs, without training again.
+"""The attention of CloCo's neighbour mixer on finished runs, without training again.
 
     python scripts/attention_check.py --file results/v6/main.tsv --des v6 --device cuda --out results/v6/attention.tsv
     python scripts/attention_check.py --file results/v6/main.tsv --des v6 --dataset Weather --split val
 
 Reads the result rows of the label --des (the last row of every setting), rebuilds every run from the arguments in its
 row and loads its best checkpoint (src/exp/finished.py). On the windows of --split (default: test), it records the
-attention weights of every mixer block (src/layers/DLTNet_mixer.py MixerBlock, before dropout) and averages them over
+attention weights of every mixer block (src/layers/mixer.py MixerBlock, before dropout) and averages them over
 the windows, the variables, the heads and the blocks: the weight that a variable gives to itself (self), to the core
 token (core) and to its neighbours, all of them (neighbours) and one by one, the most correlated first (n1 to n8);
 self, core and neighbours sum to 1. Equal weights would give each of the k + 2 tokens 1 / (k + 2) (equal). Prints one

@@ -1,4 +1,4 @@
-"""The neighbours and the weekly shares of every dataset, as DLTNet fixes them on the training split before training
+"""The neighbours and the weekly shares of every dataset, as CloCo fixes them on the training split before training
 (nothing is trained here).
 
     python scripts/neighbour_check.py --out neighbours.tsv            every dataset
@@ -6,13 +6,13 @@
     python scripts/neighbour_check.py --neighbours diff               the other rule of --dn_neighbours
 
 For every dataset: how closely the variables move together, by the measure that chooses the neighbours, the absolute
-correlation inside the look-back windows (src/layers/DLTNet_neighbours.py; k = min(8, C - 1), the last 8000 training
+correlation inside the look-back windows (src/layers/neighbours.py; k = min(8, C - 1), the last 8000 training
 steps): its mean over the variables for the closest neighbour (corr_first), for the k-th (corr_last), for all k
 (corr_mean) and for all other variables (corr_all; what k variables drawn at random would have on average); the share of
 the neighbours that are copies (copies): the first differences have a correlation above COPY with those of the variable
 itself or of a closer neighbour, so that they tell nothing new (the PEMS files hold sensors with the same series); and the
-quartiles and the mean over the variables of the share b of the weekly deviation that the anchor keeps
-(src/layers/DLTNet_anchor.py shrunk_cycle).
+quartiles and the mean over the variables of the share b of the weekly deviation that the cycle keeps
+(src/layers/closed_form.py shrunk_cycle).
 
 Reads the datasets under --data_dir as run.py does. Prints one line per dataset and, with --out, writes the rows to that
 tab-separated file (replacing it). Takes seconds per dataset, and up to a minute on Traffic and PEMS07.
@@ -29,8 +29,8 @@ sys.path.insert(0, ROOT)
 
 from run import parse_args  # noqa: E402
 from src.data_provider.data_loader import DATASETS, MINUTES, load_splits  # noqa: E402
-from src.layers.DLTNet_anchor import shrunk_cycle  # noqa: E402
-from src.layers.DLTNet_neighbours import closeness, select_neighbours  # noqa: E402
+from src.layers.closed_form import shrunk_cycle  # noqa: E402
+from src.layers.neighbours import closeness, select_neighbours  # noqa: E402
 
 COPY = 0.9999                                                          # |correlation| of the differences above which two variables count as copies
 COLUMNS = ("dataset", "variables", "minutes", "k", "corr_first", "corr_last", "corr_mean", "corr_all", "copies", "b_q1", "b_median", "b_q3", "b_mean")

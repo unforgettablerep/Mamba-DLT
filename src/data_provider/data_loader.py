@@ -8,9 +8,10 @@ Every variable is standardised with the mean and standard deviation of the train
 reported on that scale. The files with time stamps (ETT, Weather, ECL, Traffic, Exchange) also give the time marks of
 the iTransformer and S-Mamba code (timeF features at their default frequency h: hour of day, day of week, day of month,
 day of year, each scaled to [-0.5, 0.5]); Solar and PEMS have none, as there. The cycle of every dataset is one week
-of steps (cycle_steps), shrunk toward one day (day_steps) by the model's anchor, or with --cycle_week 0 one day: the
-same rule everywhere. Two rules, on by default, handle the defects of the Weather file and change no other file: the
-values -9999 are missing values (--fill_sentinel), and the phase of a row comes from its time stamp (--clock_phase).
+of steps (cycle_steps), shrunk toward one day (day_steps) by the model (src/layers/closed_form.py), or with --cycle_week 0
+one day: the same rule everywhere. Two rules, on by default, handle the defects of the Weather file and change no other
+file: the values -9999 are missing values (--fill_sentinel), and the phase of a row comes from its time stamp
+(--clock_phase).
 """
 import os
 import warnings
@@ -57,8 +58,8 @@ def day_steps(dataset):
 
 
 def cycle_steps(dataset, week=True):
-    """the cycle of a dataset, the same rule on every dataset: one week, in steps, which the anchor shrinks toward one day
-    (src/layers/DLTNet_anchor.py shrunk_cycle); week False: one day"""
+    """the cycle of a dataset, the same rule on every dataset: one week, in steps, which the model shrinks toward one day
+    (src/layers/closed_form.py shrunk_cycle); week False: one day"""
     return 7 * day_steps(dataset) if week else day_steps(dataset)
 
 

@@ -1,15 +1,16 @@
-"""The cost of DLTNet: parameters, the time of a training step, the inference latency and the peak GPU memory.
+"""The cost of CloCo: parameters, the time of a training step, the inference latency and the peak GPU memory.
 
     python scripts/efficiency.py --dataset Traffic --pred_len 96 --device cuda --out results/v6/efficiency.tsv
-    python scripts/efficiency.py --dataset PEMS07 --pred_len 96 --device cuda --n_vars 100 200 400 0 --variant dltnet global ci
+    python scripts/efficiency.py --dataset PEMS07 --pred_len 96 --device cuda --n_vars 100 200 400 0 --variant default global ci
     python scripts/efficiency.py --dataset ECL --pred_len 336 --device cuda --fit 1 -- --batch_size 16 --train_epochs 10 --patience 10 --seed 2023
 
 Arguments after -- go to run.py; its defaults are the configuration of the paper. For every --variant and every
 --n_vars (0: all the variables of the dataset) the script builds the model on the dataset as run.py does and measures,
 in FP32 and on one device:
 - params: all parameters (as the result rows of run.py count them); trainable: those the optimizer updates (the
-  closed-form anchor stays fixed);
-- prepare_s: the selection of the neighbours and the closed-form anchor on the training split, done once before training;
+  closed-form forecaster stays fixed);
+- prepare_s: the selection of the neighbours and the fit of the closed-form forecaster on the training split, done once
+  before training;
 - train_ms: the mean time of a training step (the batch from the loader, the forward pass, the loss with its frequency and
   pair terms, the backward pass and the optimizer step), over --iters steps after --warmup steps, CUDA-synchronised;
   epoch_s: train_ms times the steps of an epoch (the validations not included);
@@ -18,7 +19,7 @@ in FP32 and on one device:
 - train_mb, infer_mb: the peak GPU memory allocated during the training steps (the framework: the same peak, taken
   over every 100 steps and averaged) and during the inference.
 With --fit 1 the model is first trained and tested as run.py does (mse, mae, val_mse, epochs, train_secs; checkpoint
-label eff_<variant>), and timed after. The variants: dltnet, the configuration; global, with the attention over all
+label eff_<variant>), and timed after. The variants: default, the configuration; global, with the attention over all
 variables in every mixer block (--dn_global 1, quadratic in the variables, as iTransformer's); dense, with every other
 variable a neighbour (--dn_neighbours all); ci, without the neighbours: neither the mixer nor the pair loss (--dn_backbone
 ci --pair_loss 0).
@@ -43,11 +44,11 @@ sys.path.insert(0, ROOT)
 from run import parse_args  # noqa: E402
 from src.data_provider.data_loader import make_loader  # noqa: E402
 from src.exp.exp_forecast import Experiment  # noqa: E402
-from src.utils.results import LABEL, code_version, write_result  # noqa: E402
+from src.utils.results import LABEL, code_version, present, write_result  # noqa: E402
 from src.utils.tools import seed_everything  # noqa: E402
 
 VARIANTS = {
-    "dltnet": [],
+    "default": [],
     "global": ["--dn_global", "1"],
     "dense": ["--dn_neighbours", "all"],
     "ci": ["--dn_backbone", "ci", "--pair_loss", "0"],
@@ -134,10 +135,10 @@ def main():
     argv = sys.argv[1:]
     extra = argv[argv.index("--") + 1:] if "--" in argv else []
     argv = argv[:argv.index("--")] if "--" in argv else argv
-    parser = argparse.ArgumentParser(description="the cost of DLTNet: parameters, training step, inference latency, memory")
+    parser = argparse.ArgumentParser(description="the cost of CloCo: parameters, training step, inference latency, memory")
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--pred_len", type=int, default=96)
-    parser.add_argument("--variant", nargs="+", default=["dltnet"], choices=list(VARIANTS))
+    parser.add_argument("--variant", nargs="+", type=present, default=["default"], choices=list(VARIANTS))
     parser.add_argument("--n_vars", type=int, nargs="+", default=[0], help="the first N variables only (0: all)")
     parser.add_argument("--fit", type=int, default=0, help="1: train and test first (run.py), then time")
     parser.add_argument("--warmup", type=int, default=20, help="training steps before the timed ones")

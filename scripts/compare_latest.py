@@ -1,4 +1,4 @@
-"""DLTNet's test results against those reported for the latest forecasting models, look-back 96.
+"""CloCo's test results against those reported for the latest forecasting models, look-back 96.
 
     python scripts/compare_latest.py                  the test MSE of the configuration (results/v6/main.tsv, label v6)
     python scripts/compare_latest.py --metric mae
@@ -8,14 +8,14 @@
 
 Reads the result rows as scripts/results_table.py does (seed 2021, the label --des, the last row of every setting; one
 device and one configuration) and averages the test MSE or MAE of every dataset over its four benchmark horizons (96 to
-720 steps; PEMS 12 to 96). Prints a markdown table: DLTNet, the averages reported for the models of REPORTED over the
-same horizons with a look-back of 96 steps, the lowest of them, DLTNet's change against it and DLTNet's rank; then how
+720 steps; PEMS 12 to 96). Prints a markdown table: CloCo, the averages reported for the models of REPORTED over the
+same horizons with a look-back of 96 steps, the lowest of them, CloCo's change against it and CloCo's rank; then how
 many datasets fall into each range of the change. Writes nothing.
 
 The reported numbers are copied from the tables named in REPORTED; none was rerun here. The papers search the
 learning rate, the width or the batch size per dataset or per group of datasets, and some train with other losses
-(OLinear with CARD's weighted L1 loss); DLTNet uses one configuration everywhere and one seed. Two GPU runs of the same
-DLTNet defaults differ by 2.0% per setting on the test split on average (results_gpu_v3.tsv against the v3 rows of
+(OLinear with CARD's weighted L1 loss); CloCo uses one configuration everywhere and one seed. Two GPU runs of the same
+defaults differ by 2.0% per setting on the test split on average (results_gpu_v3.tsv against the v3 rows of
 results_gpu_v3b.tsv). Preprints are shown but left out of the lowest value and the rank unless --preprints is given.
 """
 import argparse
@@ -105,7 +105,7 @@ SHOWN = ("TQNet", "TimeFilter", "TimeMixer++", "OLinear", "GTR", "PhaseOT")     
 
 
 def main():
-    parser = argparse.ArgumentParser(description="DLTNet against the latest models")
+    parser = argparse.ArgumentParser(description="CloCo against the latest models")
     parser.add_argument("--file", default=MAIN)
     parser.add_argument("--des", default=None, help="label of the runs (default: {} in the default file, none in another)".format(LABEL))
     parser.add_argument("--device", default="", help="only the runs on this device (cpu, cuda); needed when the file holds both")
@@ -124,7 +124,7 @@ def main():
     shown = list(REPORTED) if args.all else list(SHOWN)
     print("Test {} averaged over the four horizons ({}; {}).\n".format(
         args.metric.upper(), ", ".join(sorted(devices)), ", ".join(describe(c) for c in sorted(configs))))
-    print("| Dataset | DLTNet | " + " | ".join(m + ("" if REPORTED[m][1] else " *") for m in shown) + " | Lowest | Change | Rank |")
+    print("| Dataset | CloCo | " + " | ".join(m + ("" if REPORTED[m][1] else " *") for m in shown) + " | Lowest | Change | Rank |")
     print("| --- |" + " ---: |" * (len(shown) + 1) + " --- | ---: | ---: |")
     changes = []
     for name in NAMES:

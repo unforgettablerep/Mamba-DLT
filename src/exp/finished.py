@@ -1,23 +1,18 @@
 """Finished runs of run.py, rebuilt from their result rows, for the scripts that score them again without training
 (scripts/shrink_check.py, attention_check.py, lead_check.py, robustness_check.py)."""
-import csv
 import fnmatch
 import os
 
 import torch
 
 from src.exp.exp_forecast import Experiment, checkpoint_name
-from src.utils.results import WITH_LAGS, stored_args, with_lags
+from src.utils.results import WITH_LAGS, present, read_rows, stored_args, with_lags
 
 
 def finished(path, pattern):
     """{(dataset, pred_len): row} of the rows whose label (--des) matches the pattern (fnmatch), the last one per setting"""
-    out = {}
-    with open(path, newline="") as f:
-        for row in csv.DictReader(f, delimiter="\t"):
-            if fnmatch.fnmatchcase(row.get("des", ""), pattern):
-                out[(row["dataset"], int(row["pred_len"]))] = row
-    return out
+    pattern = present(pattern)
+    return {(r["dataset"], int(r["pred_len"])): r for r in read_rows(path) if fnmatch.fnmatchcase(r.get("des", ""), pattern)}
 
 
 def add_run_options(parser, default_file):

@@ -1,4 +1,4 @@
-"""The neighbours of every variable in DLTNet (src/model/DLTNet.py), chosen on the training split: the k other variables
+"""The neighbours of every variable in CloCo (src/model/CloCo.py), chosen on the training split: the k other variables
 that move with it inside the look-back windows. The series without their cycle are normalised window by window, as the
 model normalises its input, and the neighbours are the variables with the largest absolute correlation inside the
 windows, averaged over the windows (window_corr): they are chosen on what the neighbour mixer reads. The mixer attends to
@@ -8,7 +8,7 @@ correlate most, step by step (diff, diff_corr), k other variables drawn at rando
 import numpy as np
 import torch
 
-from src.layers.DLTNet_anchor import residual
+from src.layers.closed_form import residual
 
 NEIGHBOUR_MODES = ("window", "diff", "random", "all")
 
@@ -42,7 +42,7 @@ def diff_corr(series, device="cpu"):
 def closeness(values, mode="window", max_len=8000, seq_len=96, cycle=None, steps=0, device="cpu"):
     """How close every pair of variables is on the last max_len steps of the training split values [rows, C]: the absolute
     correlation inside the windows of seq_len steps of the series without the cycle [C, W] (steps: the phase of the rows,
-    src/layers/DLTNet_anchor.py residual), or that of the first differences (diff): [C, C]"""
+    src/layers/closed_form.py residual), or that of the first differences (diff): [C, C]"""
     if mode == "diff":
         return diff_corr(np.asarray(values)[-(max_len + 1):], device).abs()
     return window_corr(residual(np.asarray(values), steps, cycle)[-max_len:], seq_len, device).abs()

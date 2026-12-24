@@ -1,4 +1,4 @@
-"""Temporal path and cycles of DLTNet (src/model/DLTNet.py).
+"""Temporal path and cycles of CloCo (src/model/CloCo.py).
 
 TemporalEncoder (--dn_backbone mamba): the window of every variable is cut into patches of --dn_patch steps; each
 patch is embedded, and the sequence of patches passes through bidirectional Mamba-2 blocks (SSD, a selective state

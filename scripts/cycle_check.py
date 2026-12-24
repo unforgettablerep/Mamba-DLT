@@ -1,11 +1,11 @@
-"""The anchor alone (src/layers/DLTNet_anchor.py: the cycle and the linear map in closed form, no training) under three
-cycles of a dataset, by its MSE on the validation split (standardised scale): the day, the week, and the week shrunk
-toward the day, which the model uses (shrunk_cycle). With it, the median over the variables of the share of the weekly
-deviation that is kept, and the test MSE and MAE of the anchor as the model uses it (with the shrunk week): the forecast
-that the corrections start from.
+"""The closed-form forecaster alone (src/layers/closed_form.py: the cycle and the linear map, no training) under three cycles
+of a dataset, by its MSE on the validation split (standardised scale): the day, the week, and the week shrunk toward the
+day, which the model uses (shrunk_cycle). With it, the median over the variables of the share of the weekly deviation that
+is kept, and the test MSE and MAE of the forecaster as the model uses it (with the shrunk week): the forecast that the
+corrections start from.
 
     python scripts/cycle_check.py --dataset PEMS08 --pred_len 12 96
-    python scripts/cycle_check.py --dataset all --horizons all --out anchor.tsv     every dataset at its four horizons
+    python scripts/cycle_check.py --dataset all --horizons all --out closed_form.tsv       every dataset at its four horizons
     python scripts/cycle_check.py --dataset Weather --fill_sentinel 0 --clock_phase 0      without the data rules of run.py
 
 Reads the datasets under --data_dir as run.py does and scores every window of a split, as run.py does; prints one line
@@ -23,20 +23,20 @@ sys.path.insert(0, ROOT)
 
 from run import parse_args
 from src.data_provider.data_loader import DATASETS, load_splits
-from src.layers.DLTNet_anchor import cycle_means, features, fit, residual, shrunk_cycle, stride_for, windows
+from src.layers.closed_form import cycle_means, features, fit, residual, shrunk_cycle, stride_for, windows
 
 COLUMNS = ("dataset", "pred_len", "day_len", "cycle_len", "day", "week", "shrunk", "share", "test_mse", "test_mae")
 
 
-def anchor_map(train, T, H, cycle):
-    """the anchor's linear map [T + 1, H], fitted on the training split (src/data_provider/data_loader.py Windows) without
-    this cycle"""
+def linear_map(train, T, H, cycle):
+    """the linear map [T + 1, H] of the closed-form forecaster, fitted on the training split (src/data_provider/data_loader.py
+    Windows) without this cycle"""
     r = residual(np.asarray(train.values, dtype=np.float64), train.steps, cycle)
     return fit(r, T, H, True, stride_for(len(r), r.shape[1], T, H))
 
 
 def errors(split, T, H, cycle, weights):
-    """(MSE, MAE) of the anchor with this cycle and linear map over every window and variable of a split"""
+    """(MSE, MAE) of the closed-form forecaster with this cycle and linear map over every window and variable of a split"""
     r = residual(np.asarray(split.values, dtype=np.float64), split.steps, cycle)
     squared, absolute, count = 0.0, 0.0, 0
     for x, y, _, _ in windows(r, 0, T, H, 1, 1):
@@ -58,7 +58,7 @@ def check(dataset, pred_len, data_dir, rules=()):
     cycles = {"day": cycle_means(values, train.steps, D) if D > 1 else None, "week": cycle_means(values, train.steps, W), "shrunk": shrunk}
     row = {"dataset": dataset, "pred_len": pred_len, "day_len": D, "cycle_len": W}
     for name, cycle in cycles.items():
-        weights = anchor_map(train, T, pred_len, cycle)
+        weights = linear_map(train, T, pred_len, cycle)
         row[name] = errors(splits["val"], T, pred_len, cycle, weights)[0]
     row["test_mse"], row["test_mae"] = errors(splits["test"], T, pred_len, cycle, weights)      # the last: the shrunk week
     row["share"] = float(np.median(share)) if share is not None else float("nan")
@@ -66,7 +66,7 @@ def check(dataset, pred_len, data_dir, rules=()):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="the anchor under the day, the week and the shrunk week")
+    parser = argparse.ArgumentParser(description="the closed-form forecaster under the day, the week and the shrunk week")
     parser.add_argument("--dataset", default="all", help="a dataset of src/data_provider/data_loader.py, or all")
     parser.add_argument("--pred_len", type=int, nargs="*", default=[], help="horizons (default: those of --horizons)")
     parser.add_argument("--horizons", default="ends", choices=("ends", "all"), help="the shortest and the longest horizon of a dataset, or all four")

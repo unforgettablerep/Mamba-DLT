@@ -39,9 +39,11 @@ scripts/experiment_tables.py turns them into tables. Robustness and analysis loa
 - efficiency: scripts/efficiency.py. The protocol of the paperlib framework (batch 16, 10 epochs, seed 2023, trained and
   tested) on ETTm1 96, Weather 96, ECL 336 and PEMS08 12, the settings of its efficiency runs of the baselines; and, at
   batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first 100, 200 and 400 variables and all of them,
-  for DLTNet and three variants (global, dense, ci).
+  for the configuration (default) and three variants (global, dense, ci).
 - seeds: the configuration on every dataset and horizon with the seeds --seeds (default 2022 to 2025), label v6: the
   spread over seeds of the main results.
+Labels from before 24 December 2026 (no_anchor, trained_anchor; efficiency: dltnet) are read, and accepted on the command
+line, as no_closed_form, trained_closed_form and default (src/utils/results.py FORMER).
 """
 import argparse
 import json
@@ -59,7 +61,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from run import parse_args  # noqa: E402
 from src.data_provider.data_loader import DATASETS  # noqa: E402
 from src.exp.finished import finished  # noqa: E402
-from src.utils.results import LABEL, read_rows, same_run  # noqa: E402
+from src.utils.results import LABEL, present, read_rows, same_run  # noqa: E402
 
 EXPERIMENTS = ("main", "ablation", "sensitivity", "robustness", "analysis", "efficiency", "seeds")
 ALL = list(DATASETS)
@@ -74,8 +76,8 @@ ABLATION = {                                                           # variant
     "random_no_core": (["--dn_neighbours", "random", "--dn_attend", "neighbours"], "random neighbours and no core token"),
     "self_only": (["--dn_attend", "self"], "the mixer without another variable (every variable reads itself only)"),
     "global": (["--dn_global", "1"], "with the attention over all variables"),
-    "no_anchor": (["--dn_anchor", "none"], "without the closed-form anchor (cycle and linear map learned from their initial values)"),
-    "trained_anchor": (["--dn_anchor_lr", "1"], "the anchor trained with the rest"),
+    "no_closed_form": (["--dn_closed_form", "none"], "without the closed form (cycle and linear map learned from their initial values)"),
+    "trained_closed_form": (["--dn_closed_form_lr", "1"], "the closed-form forecaster trained with the rest"),
     "daily_cycle": (["--cycle_week", "0"], "the daily cycle"),
     "no_cycle": (["--dn_cycle", "0"], "without a cycle"),
     "no_shrink": (["--dn_shrink", "0"], "without the lead-time shrinkage"),
@@ -101,7 +103,7 @@ EFFICIENCY_PROTOCOL = (("ETTm1", 96), ("Weather", 96), ("ECL", 336), ("PEMS08", 
 EFFICIENCY_PROTOCOL_ARGS = ["--batch_size", "16", "--train_epochs", "10", "--patience", "10", "--seed", "2023"]
 EFFICIENCY_SCALING = (("PEMS07", 96), ("Traffic", 96))
 EFFICIENCY_VARS = (100, 200, 400, 0)
-EFFICIENCY_VARIANTS = ("dltnet", "global", "dense", "ci")
+EFFICIENCY_VARIANTS = ("default", "global", "dense", "ci")
 KAPPAS = (5, 10, 15, 20, 30, 50)
 ROBUSTNESS_LABELS = (LABEL, "self_only")
 LEAD_LABELS = (LABEL, "no_neighbours", "self_only")                     # the runs whose error by lead time is measured
@@ -168,7 +170,7 @@ class Plan:
         rows = {}
         if experiment in self.before:
             rows = {(d, h): {"des": label, "dataset": d, "mse": "", "args": "{}"} for d in names if differs(label, d) for h in horizons(d)}
-        rows.update({k: r for k, r in (finished(path, label) if os.path.exists(path) else {}).items() if k[0] in names})
+        rows.update({k: r for k, r in finished(path, label).items() if k[0] in names})
         if not rows:
             print("{}: no runs in {} yet ({} trains them)".format(label, path, experiment))
         return path, rows
@@ -268,10 +270,10 @@ class Plan:
         done = {k[:-1] for k in done_keys(path, ("label", "dataset", "pred_len", "n_vars", "batch_size", "status")) if k[-1] in ("ok", "oom")}
         out, extra = ["--device", o.device, "--out", path], shlex.split(o.extra)
         for ds, h in EFFICIENCY_PROTOCOL:
-            if (not o.datasets or ds in o.datasets) and ("dltnet", ds, str(h), str(n_vars(ds)), "16") not in done:
+            if (not o.datasets or ds in o.datasets) and ("default", ds, str(h), str(n_vars(ds)), "16") not in done:
                 cmd = self.script("efficiency.py", ["--dataset", ds, "--pred_len", str(h), "--fit", "1"] + out)
-                self.add("efficiency", "dltnet {} {} (batch 16, trained)".format(ds, h), cmd + ["--"] + EFFICIENCY_PROTOCOL_ARGS + extra,
-                         "dltnet_{}_{}_b16".format(ds, h))
+                self.add("efficiency", "default {} {} (batch 16, trained)".format(ds, h), cmd + ["--"] + EFFICIENCY_PROTOCOL_ARGS + extra,
+                         "default_{}_{}_b16".format(ds, h))
         for ds, h in EFFICIENCY_SCALING:
             for variant in EFFICIENCY_VARIANTS if not o.datasets or ds in o.datasets else ():
                 for n in EFFICIENCY_VARS:
@@ -333,10 +335,11 @@ def main():
     parser.add_argument("--device", default="cuda", choices=["cuda", "cpu"], help="cpu: --para jobs on the CPU, for tests")
     parser.add_argument("--data_dir", default="", help="directory of the data (default: run.py's, ./data)")
     parser.add_argument("--datasets", nargs="+", default=None, choices=ALL)
-    parser.add_argument("--variants", nargs="+", default=ABLATION_ORDER, choices=list(ABLATION), help="ablation variants")
+    parser.add_argument("--variants", nargs="+", type=present, default=ABLATION_ORDER, choices=list(ABLATION), help="ablation variants")
     parser.add_argument("--params", nargs="+", default=list(CORE_SWEEPS), choices=list(SWEEPS) + ["all"], help="sensitivity options")
     parser.add_argument("--seeds", type=int, nargs="+", default=None, help="sensitivity: 2021; seeds: 2022 2023 2024 2025")
-    parser.add_argument("--labels", nargs="+", default=list(ROBUSTNESS_LABELS), choices=[LABEL] + list(ABLATION), help="robustness: the trained runs")
+    parser.add_argument("--labels", nargs="+", type=present, default=list(ROBUSTNESS_LABELS), choices=[LABEL] + list(ABLATION),
+                        help="robustness: the trained runs")
     parser.add_argument("--out_dir", default="", help="folder of the result files (default: results/{} of the repository)".format(LABEL))
     parser.add_argument("--extra", default="", help="more options of run.py for every training job, e.g. \"--train_epochs 1\" (tests)")
     parser.add_argument("--dry_run", action="store_true", help="print the jobs, run none")

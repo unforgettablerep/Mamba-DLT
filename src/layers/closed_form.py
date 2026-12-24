@@ -1,5 +1,5 @@
-"""Closed-form anchor of DLTNet (src/model/DLTNet.py, --dn_anchor probe): the cycle and the linear map the model starts
-from, fitted on the training split before training.
+"""The closed-form forecaster of CloCo (src/model/CloCo.py, --dn_closed_form probe): the cycle and the linear map that the
+model starts from, fitted on the training split before training.
 
 On the standardised series of the training split, the cycle of every variable [C, W] covers a week of W steps, the same
 rule on every dataset (src/data_provider/data_loader.py cycle_steps): its mean at every phase of the day (row mod D, D the
@@ -17,7 +17,7 @@ the normalised window and added to the normalised forecast, it scales with the w
 cycle whose amplitude changes with the season), while the first stays fixed on the standardised scale (a cycle that
 holds when the window is flat, as at night). It is fitted with the linear map by alternating ridge regressions: the
 forecast is linear in the cycle when the map is fixed, and in the map when the cycle is fixed. It starts at zero, so
-that every round lowers the loss of the training windows below the anchor's without it.
+that every round lowers the loss of the training windows below that of the forecaster without it.
 """
 import numpy as np
 
@@ -167,7 +167,7 @@ def mse(series, T, H, norm, weights, stride=1, ncycle=None, offset=0):
 
 
 def probe(train, offset, T, H, W, norm=True, ncycle=0, rounds=2, day=0):
-    """the anchor {"cycle": [C, W] or None, "share": [C] or None, "ncycle": [C, ncycle] or None, "weight": [H, T], "bias":
+    """the closed form {"cycle": [C, W] or None, "share": [C] or None, "ncycle": [C, ncycle] or None, "weight": [H, T], "bias":
     [H], "train_mse": float} of the standardised training series [rows, C] (offset: the row of its first step in the
     whole series, or the steps of its rows, row_steps), with the window normalisation or without: the cycle of W steps
     (none for W = 1) shrunk toward that of a day of day steps (shrunk_cycle; day 0: plain phase means), and with

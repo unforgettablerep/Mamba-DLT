@@ -1,4 +1,4 @@
-"""Train and test DLTNet on one dataset and horizon.
+"""Train and test CloCo on one dataset and horizon.
 
     python run.py --dataset ETTh1 --pred_len 96                   train, validate, test (seed 2021)
     python run.py --dataset PEMS04 --pred_len 12 --device cuda
@@ -19,16 +19,16 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
 from src.configs.common import add_common_args
-from src.configs.custom_DLTNet import add_dltnet_parser
+from src.configs.custom_CloCo import add_cloco_parser
 from src.exp.exp_forecast import Experiment
 from src.utils.results import code_version, write_result
 from src.utils.tools import seed_everything
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="DLTNet: train and test on one dataset and horizon")
+    parser = argparse.ArgumentParser(description="CloCo: train and test on one dataset and horizon")
     add_common_args(parser)
-    add_dltnet_parser(parser.add_argument_group("DLTNet"))
+    add_cloco_parser(parser.add_argument_group("CloCo"))
     return parser.parse_args(argv)
 
 

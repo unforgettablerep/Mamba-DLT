@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Train and test DLTNet (seed 2021) on every benchmark dataset at its horizons: bash scripts/train.sh for each dataset.
+# Train and test CloCo (seed 2021) on every benchmark dataset at its horizons: bash scripts/train.sh for each dataset.
 #
 #   bash scripts/train_all.sh                         all 13 datasets, one run after another
 #   bash scripts/train_all.sh ETTh1 Weather PEMS04    only these

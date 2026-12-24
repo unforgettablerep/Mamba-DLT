@@ -3,7 +3,7 @@ from src.utils.results import LABEL
 
 
 def add_common_args(parser):
-    """Data, training and run options of run.py; the defaults are the configuration DLTNet uses on every dataset."""
+    """Data, training and run options of run.py; the defaults are the configuration CloCo uses on every dataset."""
     g = parser.add_argument_group("data")
     g.add_argument("--dataset", type=str, required=True, choices=list(DATASETS), help="benchmark dataset (src/data_provider/data_loader.py)")
     g.add_argument("--data_dir", type=str, default="./data", help="directory of the data files (scripts/download_data.sh)")
@@ -12,7 +12,7 @@ def add_common_args(parser):
     g.add_argument("--n_vars", type=int, default=0,
                    help="N > 0: only the first N variables of the dataset (the scaling study of scripts/efficiency.py); 0: all")
     g.add_argument("--cycle_week", type=int, default=1,
-                   help="1: the cycle is one week of steps on every dataset, shrunk toward one day by the anchor; 0: one day of steps on "
+                   help="1: the cycle is one week of steps on every dataset, shrunk toward one day (src/layers/closed_form.py); 0: one day of steps on "
                         "every dataset (none on the daily Exchange)")
     g.add_argument("--cycle_len", type=int, default=0,
                    help="0: the cycle of --cycle_week; N > 0: N steps, only to rebuild runs made before (they ran with a day of steps, "

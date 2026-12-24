@@ -1,8 +1,9 @@
-# DLTNet
+# CloCo
 
-DLTNet is a multivariate long-term forecaster that predicts every variable from its own window and from its neighbours,
-the variables that move with it. It starts from a linear forecaster fitted in closed form on the training split: a
-cycle per variable and a linear map of the window. On top of it, two learned corrections add what that forecaster misses:
+CloCo, a **clo**sed-form forecaster with learned **co**rrections, is a multivariate long-term forecaster that predicts
+every variable from its own window and from its neighbours, the variables that move with it. Its closed-form forecaster
+is fitted on the training split before any training: a cycle per variable and a linear map of the window. On top of it,
+two learned corrections add what it misses:
 
 - an MLP of the window, shared by the variables;
 - a neighbour mixer, in which every variable attends to its neighbours and to a summary of all variables.
@@ -19,10 +20,16 @@ neighbours hardly matters, and they need one more control before anything can be
 control and the other experiments with their commands and GPU time. The results of the versions with the lags are in
 [HISTORY.md](HISTORY.md), and their last code is commit `a568238`.
 
-The repository's name comes from the project DLTNet started from, a Mamba model with a lead-lag transfer. DLTNet needs
-neither: a Mamba-2 temporal path is optional (`--dn_backbone mamba`), and none of the GPU runs uses it. This repository
-holds the model and its full training pipeline on the standard benchmarks: ETT, Weather, ECL, Traffic, Exchange, Solar
-and PEMS.
+This repository holds the model and its full training pipeline on the standard benchmarks: ETT, Weather, ECL, Traffic,
+Exchange, Solar and PEMS. Its name comes from the project that the model started from, a Mamba model with a lead-lag
+transfer. CloCo needs neither: a Mamba-2 temporal path is optional (`--dn_backbone mamba`), and none of the GPU runs uses
+it.
+
+**The names changed on 24 December 2026.** Until then the model was called DLTNet, after the distributed-lag transfer that
+it no longer has, and its closed-form forecaster the *anchor*. The code is otherwise the same, and what was written with
+the former names still works: old commands (`--dn_anchor` is `--dn_closed_form`, the variant `no_anchor` is
+`no_closed_form`), old result files and old checkpoints. `FORMER` in `src/utils/results.py` lists the names. The prefix
+`--dn_` of the options stays.
 
 ## Quick start
 
@@ -47,8 +54,8 @@ With the defaults:
 
 1. **Normalisation.** Each input window is normalised per variable (RevIN without affine), on every dataset;
    [Normalisation](#normalisation) gives the reasons.
-2. **Anchor.** Before training, `prepare` fits a linear forecaster on the training split in closed form
-   (`src/layers/DLTNet_anchor.py`):
+2. **Closed-form forecaster.** Before training, `prepare` fits it on the training split
+   (`src/layers/closed_form.py`):
    - **Cycle.** The cycle of a variable covers a week (`W` steps, table of the datasets). It is the mean of its
      standardised training values at every phase of the day, plus the deviation of each day of the week from that
      mean, shrunk by the share of the deviation that repeats from the odd weeks of the training split to the even ones
@@ -59,15 +66,15 @@ With the defaults:
      shared by the variables and fitted on every training window. Each window is weighted by its variance, so that the
      fit minimises the MSE on the standardised scale; the ridge is 1e-4 times the mean diagonal of the Gram matrix.
 
-   The cycle and the linear map stay fixed in training (`--dn_anchor_lr 0`).
+   The cycle and the linear map stay fixed in training (`--dn_closed_form_lr 0`).
 3. **Neighbours.** `prepare` also gives every variable its `k = 8` neighbours (at most all others): the variables that
-   move with it inside the look-back windows (`src/layers/DLTNet_neighbours.py`). The last 8,000 steps of the training
+   move with it inside the look-back windows (`src/layers/neighbours.py`). The last 8,000 steps of the training
    split, without their cycle, are cut into windows of `T` steps, one every half window, and each window is normalised as
    the model normalises its input. The neighbours have the largest absolute correlation inside the windows, averaged over
    the windows. So they are chosen on what the mixer reads. They stay fixed, and the mixer and the pair loss use the same
    ones.
-4. **Corrections.** Two learned parts add to the anchor's forecast. Each starts at zero (its output layer), so the
-   untrained model is the anchor:
+4. **Corrections.** Two learned parts add to the closed-form forecast. Each starts at zero (its output layer), so the
+   untrained model is the closed-form forecaster:
    - **MLP.** An MLP of the window with one hidden layer of `--d_model` units, shared by the variables
      (channel-independent).
    - **Neighbour mixer** (channel-dependent):
@@ -77,14 +84,14 @@ With the defaults:
        mean of all variables), then passes a feed-forward layer. An embedding in the keys and values tells the variable
        itself from its neighbours.
      - `--dn_backbone mamba` also gives every token temporal features: its window cut into patches of 8 steps, through
-       a bidirectional Mamba-2 (SSD) block (`src/layers/DLTNet_mamba.py`). `--dn_backbone ci` leaves the mixer out.
+       a bidirectional Mamba-2 (SSD) block (`src/layers/mamba.py`). `--dn_backbone ci` leaves the mixer out.
 5. **Output.** `y = linear map + w(h) (MLP + mixer)`. In validation and test the corrections get the weight
    `w(h) = n / (n + 15)` at lead `h`, with `n = N / h` for the `N` rows of the training split (`--dn_shrink 15`;
    [Long forecasts and all variables](HISTORY.md#long-forecasts-and-all-variables) has the tests); in training
    `w(h) = 1`. The window's mean and standard deviation are then put back, and the cycle is added.
 
-`--dn_anchor none` starts from PyTorch's initialisation instead: the cycle is learned from zero in the normalised window
-(as in CycleNet), and the linear map is trained with the rest.
+`--dn_closed_form none` starts from PyTorch's initialisation instead: the cycle is learned from zero in the normalised
+window (as in CycleNet), and the linear map is trained with the rest.
 
 ## Training
 
@@ -103,8 +110,8 @@ The loss is `L + 0.5 L_pair`:
 Adam runs at 3e-3 for at most 20 epochs. The rate rises linearly from 0 over the first epoch (`--warmup 1`), stays at
 3e-3 for two epochs, and is then halved after every epoch. The MSE over every validation window is checked every 50
 training steps and after every epoch (`--val_steps 50`). The best checkpoint is tested, and training stops after 3
-epochs without a better one. Every run first prints the anchor's validation MSE as epoch 0. The anchor is not a
-checkpoint: the tested model always holds its trained corrections. The configuration is the same on every dataset:
+epochs without a better one. Every run first prints the validation MSE of the closed-form forecaster as epoch 0. That is
+not a checkpoint: the tested model always holds its trained corrections. The configuration is the same on every dataset:
 
 | Setting | Value | Setting | Value |
 | --- | --- | --- | --- |
@@ -112,7 +119,7 @@ checkpoint: the tested model always holds its trained corrections. The configura
 | batch `--batch_size` | 32 | neighbours `--dn_k`, `--dn_neighbours` | 8 (at most all others), `window` |
 | learning rate | 3e-3: warm-up over the first epoch, halved from the fourth | pair loss `--pair_loss` | 0.5 |
 | epochs, patience | 20, 3 | validation `--val_steps` | every 50 steps and every epoch |
-| normalisation `--use_norm` | 1 (RevIN) | anchor `--dn_anchor`, `--dn_anchor_lr` | `probe`, 0 (fixed) |
+| normalisation `--use_norm` | 1 (RevIN) | closed form `--dn_closed_form`, `--dn_closed_form_lr` | `probe`, 0 (fixed) |
 | base `--dn_backbone` | `mixer` | mixer `--dn_blocks`, `--dn_heads`, token width | 2, 4, `--d_model` |
 | cycle `--dn_cycle` | 1 (a week, shrunk toward a day) | window statistics, time marks in the mixer | off |
 | seed | 2021 | forecast loss `--freq_loss` | 0.8 (FreDF) |
@@ -133,11 +140,12 @@ still differs between datasets follows from the data or from the benchmark, by o
   every file; only Weather has any ([The Weather file](#the-weather-file)).
 
 The warm-up and the checks inside an epoch keep the corrections from overshooting on the small datasets. There the
-anchor is already a strong forecaster, and one epoch at the full rate takes the corrections past their best ([Why the
+closed-form forecaster is already strong, and one epoch at the full rate takes the corrections past their best ([Why the
 model changed](HISTORY.md#why-the-model-changed) has the numbers).
 
-Every result row has the validation MSE of the tested checkpoint (`val_mse`) and of the anchor (`anchor_val_mse`), so
-that variants can be compared on the validation split. A variant gets its own label:
+Every result row has the validation MSE of the tested checkpoint (`val_mse`) and of the closed-form forecaster
+(`closed_form_val_mse`, in older files `anchor_val_mse`), so that variants can be compared on the validation split. A
+variant gets its own label:
 
 ```bash
 python run.py --dataset ETTh1 --pred_len 96 --pair_loss 0 --des no_pair_loss
@@ -156,7 +164,7 @@ The test MSE and MAE of the configuration on the standardised scale: seed 2021, 
 (`results/v6/main.tsv`, label `v6`; `python scripts/results_table.py --readme` writes the tables here).
 
 <!-- results -->
-Each cell gives MSE / MAE (device: cuda, --dn_backbone mixer --dn_cycle 1 (a week) --dn_anchor probe --freq_loss 0.8 --dn_shrink 15).
+Each cell gives MSE / MAE (device: cuda, --dn_backbone mixer --dn_cycle 1 (a week) --dn_closed_form probe --freq_loss 0.8 --dn_shrink 15).
 
 | Dataset | 96 | 192 | 336 | 720 | Mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -180,13 +188,13 @@ Each cell gives MSE / MAE (device: cuda, --dn_backbone mixer --dn_cycle 1 (a wee
 
 The runs are in `results.zip` (`unzip results.zip` puts them into `results/v6/` of a fresh clone).
 
-**Beside the anchor and the version with the lags.** The anchor alone is the forecast that training starts from
-(`python scripts/cycle_check.py --dataset all --horizons all`: no training, on the CPU). `abl_f` is the nearest version
-with the lags: without the transfer, but with three smaller uses of them (`results_gpu_v5.tsv`). Test MSE / MAE, the mean
-over the four horizons, and the mean relative change of the MSE by this version (negative: better), below ± its standard
-error over the datasets:
+**Beside the closed-form forecaster and the version with the lags.** The closed-form forecaster alone is what training
+starts from (`python scripts/cycle_check.py --dataset all --horizons all`: no training, on the CPU). `abl_f` is the
+nearest version with the lags: without the transfer, but with three smaller uses of them (`results_gpu_v5.tsv`). Test MSE
+/ MAE, the mean over the four horizons, and the mean relative change of the MSE by this version (negative: better), below
+± its standard error over the datasets:
 
-| Dataset | The anchor alone | With the lags (`abl_f`) | This version (`v6`) | Validation, against the anchor | Validation, against `abl_f` | Test, against `abl_f` |
+| Dataset | Closed form alone | With the lags (`abl_f`) | This version (`v6`) | Validation, against the closed form | Validation, against `abl_f` | Test, against `abl_f` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | ETTh1 | 0.428 / 0.431 | 0.430 / 0.434 | 0.425 / 0.431 | -1.4% | -0.2% | -1.1% |
 | ETTh2 | 0.375 / 0.404 | 0.380 / 0.407 | 0.378 / 0.406 | -2.0% | +0.6% | -0.6% |
@@ -208,7 +216,7 @@ the exception: this version is worse there than both others, by 1.2% (`abl_f`) a
 and 4.1% on test. On Solar it is level with `v4` on validation (+0.3%) and 4.4% worse on test.
 
 **Against the published results.** `python scripts/compare_latest.py` sets the test results beside those reported for the
-latest models (look-back 96, the mean over the horizons). Among the models of the paper's Table 1, DLTNet has the lowest
+latest models (look-back 96, the mean over the horizons). Among the models of the paper's Table 1, CloCo has the lowest
 MSE on six of the 13 datasets (ETTm1, ECL, Exchange, PEMS04, PEMS07, PEMS08) and the lowest MAE on four. It is 11% to 13%
 above the lowest MSE on PEMS03, Weather, ETTh2 and Solar, and 6% on Traffic. The script's list is longer: there
 Fredformer is lower on Exchange (0.333), which leaves five. [Against the latest
@@ -271,10 +279,10 @@ peak of the cross-correlation of the first differences over the lags 0 to 48. Tw
 
 Two checks compared them on the validation splits:
 
-- **In closed form,** on the eight datasets with more than 8 variables: a ridge regression shared by the variables, as the
-  anchor's, from the window of a variable, the mean window of all variables and the mean window of its neighbours to the
-  next 96 steps. The table gives the change of its validation MSE by the neighbours, averaged over the datasets. `window`
-  is better than `diff` on seven of the eight (not on Traffic).
+- **In closed form,** on the eight datasets with more than 8 variables: a ridge regression shared by the variables, as
+  that of the closed-form forecaster, from the window of a variable, the mean window of all variables and the mean window
+  of its neighbours to the next 96 steps. The table gives the change of its validation MSE by the neighbours, averaged over
+  the datasets. `window` is better than `diff` on seven of the eight (not on Traffic).
 
   | Neighbours | All 96 steps | The first 12 steps |
   | --- | ---: | ---: |
@@ -294,11 +302,11 @@ validation and level with it on test, so `window` stays. Random neighbours are n
 
 **A choice by what a neighbour adds,** instead of by how closely it moves with the variable, is no sure improvement, so it
 is not in the code. In closed form (a ridge regression per variable, from the windows of the variable and of its
-neighbours to the errors of the anchor) the eight variables that lower the error most on the training split, chosen one
-after another, looked better than those of `window` on that split in all of seven settings, by 1.6 to 12.7 points. On the
-validation split they were better in three (Solar 96, PEMS03 96, PEMS04 12: by 0.4 to 2.0 points) and worse in four
-(Weather 96, ECL 96, PEMS08 12 and 96: by 0.6 to 4.8 points): with so many variables to choose from, the choice fits the
-noise.
+neighbours to the errors of the closed-form forecaster) the eight variables that lower the error most on the training
+split, chosen one after another, looked better than those of `window` on that split in all of seven settings, by 1.6 to
+12.7 points. On the validation split they were better in three (Solar 96, PEMS03 96, PEMS04 12: by 0.4 to 2.0 points) and
+worse in four (Weather 96, ECL 96, PEMS08 12 and 96: by 0.6 to 4.8 points): with so many variables to choose from, the
+choice fits the noise.
 
 **Copies.** The PEMS files hold sensors with exactly the same series, and a copy of the variable itself or of a closer
 neighbour tells nothing new. With every pair counted whose differences have a correlation above 0.9999, 47% of the
@@ -312,7 +320,7 @@ within 0.01 points on the others), so the rule stays the simple one.
 `scripts/experiment_tables.py` turns their result files into Markdown tables. The designs follow the experiment workflows
 of the paperlib framework (`main.zip` of unforgettablerep/paperlib): an ablation that changes one part at a time against
 the full model, one hyperparameter at a time at horizon 96, perturbations of the standardised test inputs of trained
-models (zero-shot), and its efficiency protocol, whose records of eleven baselines stand beside DLTNet's.
+models (zero-shot), and its efficiency protocol, whose records of eleven baselines stand beside CloCo's.
 
 ### What the first stage decided
 
@@ -364,7 +372,7 @@ moved by 0.1% since epoch 8. The others stopped by themselves.)
 
 The GPU times are estimates for one RTX 4090 with one job at a time, from the training times of the first stage and of
 the nearest old variants (`results_gpu_v4.tsv`, `results_gpu_v5.tsv`; `v6` took 1.1 times `v4`), plus 16 s per run for
-loading, preparing and testing. The tables and figures are those of the draft of 24 December 2026 (version 0.8), which
+loading, preparing and testing. The tables and figures are those of the draft of 24 December 2026 (version 0.9), which
 leaves their cells blank until then.
 
 | | `experiments.py` | What runs | Runs | GPU time | In the paper |
@@ -372,7 +380,7 @@ leaves their cells blank until then.
 | 1 | `ablation --variants self_only` | **the control: the same mixer without access to another variable** | 52 | 2.3 h | the first question of the paper; Tables 2 and 13, Figure 3a |
 | 2 | `ablation --variants no_core random_no_core` | chosen and random neighbours without the core token, which hands every variable a summary of all others | 84 | 4.6 h | Tables 2 and 13 |
 | 3 | `ablation --variants no_mixer no_pair_loss` | the shares of the mixer and of the pair loss | 104 | 4.0 h | Tables 2 and 13 |
-| 4 | `ablation`, the other parts | `global`, `no_anchor`, `trained_anchor`, `daily_cycle`, `no_cycle`, `mse_loss` | 312 | 19 h | Tables 2 and 13 |
+| 4 | `ablation`, the other parts | `global`, `no_closed_form`, `trained_closed_form`, `daily_cycle`, `no_cycle`, `mse_loss` | 312 | 19 h | Tables 2 and 13 |
 | 5 | `robustness` | `v6` and `self_only` on perturbed test windows | no training | 0.5 h | Table 17 |
 | 6 | `analysis` | `kappa`, the attention, the error by lead time of `v6`, `no_neighbours` and `self_only` | no training | 0.3 h | Tables 8, 14 and 15, Figure 3b; the ablation row without the shrinkage |
 | 7 | `sensitivity` | 5 options, one at a time, at horizon 96 on 5 datasets | 78 | 2.7 h | Table 16 |
@@ -413,9 +421,10 @@ the validation MSE of a setting by 1.2% (standard deviation), so only means over
 - **The study of the lags** (`abl_f`, `abl_g`, `abl_h`, `abl_p`, `abl_q`, `abl_r` and the error by lead time of the
   versions with them) is complete: it is the reason for the change, and Appendix F of the draft reports it. The variant
   (s) that was still open is not needed any more.
-- **What does not depend on a trained model** is in the draft already (Table 5, Figure 2): the errors of the anchor alone
-  under each cycle (`python scripts/cycle_check.py --dataset all --horizons all --out anchor.tsv`), and the correlations
-  and copies of the neighbours (`python scripts/neighbour_check.py --out neighbours.tsv`). Both run on a CPU.
+- **What does not depend on a trained model** is in the draft already (Table 5, Figure 2): the errors of the closed-form
+  forecaster alone under each cycle (`python scripts/cycle_check.py --dataset all --horizons all --out closed_form.tsv`),
+  and the correlations and copies of the neighbours (`python scripts/neighbour_check.py --out neighbours.tsv`). Both run
+  on a CPU.
 - **The published results** of the other models.
 - **The tests that chose the configuration.** The data rules of Weather stand. FreDF's loss, the weekly cycle and `kappa`
   stand too, and the ablation and the analysis above test them again on this version.
@@ -468,8 +477,8 @@ others test the parts that the model takes from elsewhere.
 | `no_core` | `--dn_attend neighbours` | the mixer without the core token: only the neighbours |
 | `random_no_core` | `--dn_neighbours random --dn_attend neighbours` | random neighbours where no core token hands every variable a summary of all others |
 | `global` | `--dn_global 1` | do the variables beyond the neighbours add anything: also an attention over all variables |
-| `no_anchor` | `--dn_anchor none` | the closed form: the cycle and the linear map learned from their initial values; the shrinkage is off with it |
-| `trained_anchor` | `--dn_anchor_lr 1` | the fixed anchor: trained with the rest |
+| `no_closed_form` | `--dn_closed_form none` | the closed form: the cycle and the linear map learned from their initial values; the shrinkage is off with it |
+| `trained_closed_form` | `--dn_closed_form_lr 1` | that the closed form stays fixed: trained with the rest |
 | `daily_cycle` | `--cycle_week 0` | the week: a daily cycle |
 | `no_cycle` | `--dn_cycle 0` | the cycle |
 | `mse_loss` | `--freq_loss 0` | FreDF's loss: the MSE |
@@ -533,7 +542,7 @@ level, not by the label, so every label is scored on the same perturbed windows.
 `scripts/efficiency.py` measures on one GPU, in FP32, with nothing else running on it:
 
 - **The protocol of the paperlib framework**: batch 16, 10 epochs (patience 10), seed 2023, on ETTm1 96, Weather 96,
-  ECL 336 and PEMS08 12. DLTNet is trained and tested there as `run.py` does, every other option at the configuration,
+  ECL 336 and PEMS08 12. CloCo is trained and tested there as `run.py` does, every other option at the configuration,
   and then timed: its parameters, the time of a training step (the batch, the forward pass, the loss, the backward pass
   and the step, the mean over 100 steps after 20), the time of the forward pass of a test batch (synchronised, the
   first 5 test batches left out, as the framework does), the peak GPU memory in training and in inference, and the test
@@ -544,11 +553,11 @@ level, not by the label, so every label is scored on the same perturbed windows.
   scripts/efficiency/legacy/Exp4_ETTm1.sh`, and `Exp3_Weather.sh`, `Exp2_ECL.sh` and `Exp1_PEMS08.sh`, which append to
   that folder), and pass the folder with `--baselines`.
 - **The cost by the number of variables**: at batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first
-  100, 200 and 400 variables (`--n_vars`) and with all of them (883 and 862), for DLTNet and three variants: `global`
-  (`--dn_global 1`: every mixer block also attends to all variables, as iTransformer does), `dense` (`--dn_neighbours
-  all`: every other variable a neighbour) and `ci` (`--dn_backbone ci --pair_loss 0`: no path between the variables). The
-  neighbour attention of DLTNet takes `C (k + 2)` pairs, against `C^2` for the attention over all variables; a setting
-  that runs out of memory gets the status `oom`.
+  100, 200 and 400 variables (`--n_vars`) and with all of them (883 and 862), for CloCo (`default`) and three variants:
+  `global` (`--dn_global 1`: every mixer block also attends to all variables, as iTransformer does), `dense`
+  (`--dn_neighbours all`: every other variable a neighbour) and `ci` (`--dn_backbone ci --pair_loss 0`: no path between
+  the variables). The neighbour attention of CloCo takes `C (k + 2)` pairs, against `C^2` for the attention over all
+  variables; a setting that runs out of memory gets the status `oom`.
 
 ### Analysis and seeds
 
@@ -562,9 +571,9 @@ scripts/experiment_tables.py leads` shows at which lead times the neighbours hel
 ## Normalisation
 
 Without a window normalisation, a linear map can pull the level of a window back toward the cycle. With RevIN it carries
-the level of the window forward. The anchor shows in closed form which of the two the data prefer. The table gives the
-validation MSE of the anchor with RevIN and without normalisation (`--use_norm 0`, which also fits the anchor without
-it), at the shortest and the longest horizon:
+the level of the window forward. The closed-form forecaster shows which of the two the data prefer, before any training.
+The table gives its validation MSE with RevIN and without normalisation (`--use_norm 0`, which also fits it without), at
+the shortest and the longest horizon:
 
 | Dataset | Horizon | RevIN | none | Change | Horizon | RevIN | none | Change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -583,10 +592,11 @@ it), at the shortest and the longest horizon:
 Without normalisation the validation MSE is lower on most datasets: PEMS, Solar, Weather, ETTh1 and ETTm1. It is much
 higher where the level drifts away from that of the training split: ETTh2, ETTm2 and Exchange, up to three times at 720
 steps. Over these 20 settings, dropping the normalisation changes the validation MSE by +8.0% on average (+2.5% in the
-geometric mean). The mean rests on Exchange at 720 steps: without it the change would be -2.3%. DLTNet keeps RevIN on
+geometric mean). The mean rests on Exchange at 720 steps: without it the change would be -2.3%. CloCo keeps RevIN on
 every dataset: it gives up a few percent where the level holds and never fails where it drifts. The training split does
-not tell the two groups apart: an anchor fitted on the first part of the split and scored on its last part (holdouts
-of the last 20, 30 or 50%, or forward chaining) is better without normalisation on ETTh2, ETTm2 and Exchange too.
+not tell the two groups apart: a closed-form forecaster fitted on the first part of the split and scored on its last part
+(holdouts of the last 20, 30 or 50%, or forward chaining) is better without normalisation on ETTh2, ETTm2 and Exchange
+too.
 
 The baselines choose the normalisation per dataset. TQNet runs PEMS03, PEMS04 and PEMS07 without RevIN
 ([its scripts](https://github.com/ACAT-SCUT/TQNet)), and the S-Mamba runs of the mambadlt repository used no
@@ -647,8 +657,8 @@ What they do:
   keep it.
 - **The training data.** On that scale a -9999 lies 27 standard deviations below the mean of OT (192 for wv, 16 for max.
   PAR). 8.2% of the training windows hold one at 96 steps, 27.0% at 720 steps (most of them in the horizon), and the
-  losses follow it: the anchor's least-squares fit, which weights every window by its variance, and the training loss of
-  the corrections.
+  losses follow it: the least-squares fit of the closed-form forecaster, which weights every window by its variance, and
+  the training loss of the corrections.
 - **The phase.** The cycle reads the phase of a row from its row number. From 29 May on that phase is 80 minutes behind
   the clock, so the training cycle mixes two phases of the day (52% of its rows on the clock, 42% eight steps behind),
   and validation and test read it eight steps behind.
@@ -661,7 +671,7 @@ Two rules handle them. Both have been defaults since 22 December 2026, when the 
 - `--clock_phase 1`: the phase of a row comes from its time stamp.
 
 `--fill_sentinel 0 --clock_phase 0` gives the file as it is. They are rules for every file, not switches per dataset: on
-the other twelve files they change nothing, in a run on Weather or beside one. They change the training data of DLTNet
+the other twelve files they change nothing, in a run on Weather or beside one. They change the training data of CloCo
 and the phase that it reads, at test time too, but no value of a test window and not the scale of the errors. The
 standard loaders, and as far as we know those of the published baselines, read the file as it is, so the paper states
 the rules and what they change (its Appendix A).
@@ -670,7 +680,7 @@ The GPU runs that decided were those of the version with the lags: on the four s
 validation MSE at every horizon, together by 2.88% on average, and the test MSE by 4.47%
 ([The data rules of Weather](HISTORY.md#the-data-rules-of-weather), also for why Weather does not change the results of
 the other datasets). `python scripts/cycle_check.py --dataset Weather --pred_len 96 192 336 720` shows their effect on
-the anchor alone, without training.
+the closed-form forecaster alone, without training.
 
 ## Options
 
@@ -689,10 +699,10 @@ the anchor alone, without training.
 | `--clock_phase` | 1 | the phase of a row in the cycle comes from its time stamp; 0: from its row number (they differ on Weather only) |
 | `--result_file` | `./results/v6/runs.tsv` | the TSV that gets one row per run |
 | `--des` | | free label of the run (result row and checkpoint name) |
-| `--use_norm` | 1 | per-window normalisation (RevIN without affine); 0: none, for the anchor too ([Normalisation](#normalisation)) |
-| `--dn_anchor` | `probe` | `probe`: start from the closed-form anchor; `none`: the cycle learned from zero, the linear map from PyTorch's initialisation |
-| `--dn_anchor_lr` | 0 | learning rate of the anchor's cycle and linear map, a multiple of `--learning_rate` (0: fixed) |
-| `--dn_ncycle` | `none` | a second cycle, in the normalised window: `fit` (fitted with the anchor), `train` (a correction from zero) |
+| `--use_norm` | 1 | per-window normalisation (RevIN without affine); 0: none, for the closed form too ([Normalisation](#normalisation)) |
+| `--dn_closed_form` | `probe` | `probe`: start from the closed-form forecaster; `none`: the cycle learned from zero, the linear map from PyTorch's initialisation |
+| `--dn_closed_form_lr` | 0 | learning rate of the closed-form forecaster's cycle and linear map, a multiple of `--learning_rate` (0: fixed) |
+| `--dn_ncycle` | `none` | a second cycle, in the normalised window: `fit` (fitted with the closed form), `train` (a correction from zero) |
 | `--warmup` | 1 | the learning rate rises linearly from 0 over the first epoch (0: off) |
 | `--freq_loss` | 0.8 | weight `b` of the frequency loss (FreDF) in the forecast loss: `(1 - b) MSE + b mean \|F(e)\|`, `F` the orthonormal DFT of the error over the horizon; 0: the MSE ([Where the third version lags](HISTORY.md#where-the-third-version-lags)) |
 | `--pair_loss` | 0.5 | weight of the pair loss, the mean of `\|e_i(t) - e_j(t)\|` over the neighbours `j` of every variable `i`; 0: off |
@@ -709,7 +719,7 @@ the anchor alone, without training.
 | `--dn_stats` | 0 | window mean, log standard deviation and level (where the cycle lies in the normalised window) in the mixer tokens |
 | `--dn_marks` | 0 | time-mark tokens in the mixer (datasets with time stamps) |
 | `--dn_patch`, `--dn_tdim`, `--dn_tblocks`, `--dn_state` | 8, 64, 1, 16 | temporal path of `mamba`: patch length, token width, bidirectional Mamba-2 blocks, state size |
-| `--dn_shrink` | 15 | `kappa`: in validation and test the corrections get the weight `n / (n + kappa)` at lead `h`, `n` = training rows / `h`; 0: off (also off with `--dn_anchor none`) |
+| `--dn_shrink` | 15 | `kappa`: in validation and test the corrections get the weight `n / (n + kappa)` at lead `h`, `n` = training rows / `h`; 0: off (also off with `--dn_closed_form none`) |
 | `--dn_global` | 0 | 1: in every mixer block every variable also attends to all variables, after its neighbours (full attention, as in iTransformer) |
 | `--cycle_week` | 1 | 1: the cycle is a week of steps on every dataset, shrunk toward a day; 0: a day on every dataset (none on Exchange) |
 | `--cycle_len` | 0 | 0: the cycle of `--cycle_week`; N > 0 only to rebuild runs made before (a day; 168 on ECL and Traffic, 1 on Exchange) |
@@ -721,34 +731,34 @@ With the repository root on the Python path:
 ```python
 from types import SimpleNamespace
 
-from src.model.DLTNet import Model
+from src.model.CloCo import Model
 from src.utils.losses import forecast_loss, pair_loss
 
 configs = SimpleNamespace(
     seq_len=96, pred_len=96, enc_in=7,          # look-back, horizon, variables
     d_model=256, e_layers=1, dropout=0.1,       # width, hidden layers and dropout of the MLP (and the mixer)
-    use_norm=1, dn_anchor="probe",              # RevIN; start from the closed-form anchor
+    use_norm=1, dn_closed_form="probe",         # RevIN; start from the closed-form forecaster
     dn_backbone="mixer", dn_blocks=2, dn_heads=4, dn_ff=0, dn_attend="both",
     dn_k=8, dn_neighbours="window", dn_corr_len=8000, seed=2021,              # the neighbours
-    dn_cycle=1, cycle_len=168, day_len=24,      # the cycle: a week of hourly data, shrunk toward a day by the anchor
+    dn_cycle=1, cycle_len=168, day_len=24,      # the cycle: a week of hourly data, shrunk toward a day
     dn_shrink=15)                               # the corrections by lead time, in eval mode (model.eval())
 model = Model(configs)
-model.prepare(train_values)                    # [steps, variables], the scaled training split: the anchor and the neighbours
-for p in model.anchor_parameters():            # the anchor stays fixed (--dn_anchor_lr 0)
+model.prepare(train_values)                    # [steps, variables], the scaled training split: closed form and neighbours
+for p in model.closed_form_parameters():       # the closed-form forecaster stays fixed (--dn_closed_form_lr 0)
     p.requires_grad_(False)
 y = model(x, None, None, None, start=start)    # x [batch, seq_len, variables] -> [batch, pred_len, variables]
 loss = forecast_loss(y, target, 0.8) + 0.5 * pair_loss(y, target, model.idx)
 ```
 
-- **Training split.** `prepare` fits the anchor on `train_values` and assumes that its first row is step 0 of the
-  series, the phase origin of `start`; a loader's `Windows` of the training split (`src/data_provider/data_loader.py`)
-  can be passed instead and carries its offset.
+- **Training split.** `prepare` fits the closed-form forecaster on `train_values` and assumes that its first row is step 0
+  of the series, the phase origin of `start`; a loader's `Windows` of the training split
+  (`src/data_provider/data_loader.py`) can be passed instead and carries its offset.
 - **Phase.** `start` [batch] is the step of the first value of every window since the start of the series, by the clock: a
   missing row counts (the loaders of `src/data_provider/data_loader.py` give it). The cycle is read at `start mod
   cycle_len`. With `dn_cycle=0` it is not needed.
-- **Saved models.** The anchor, the neighbours (`model.idx`, [variables, k]) and the number of training rows (for
-  `dn_shrink`) are parameters and buffers of the model, so a saved `state_dict` carries them, and a loaded model needs no
-  `prepare`. Checkpoints of the versions with the lags do not load; they need the code of commit `a568238`.
+- **Saved models.** The closed-form forecaster, the neighbours (`model.idx`, [variables, k]) and the number of training
+  rows (for `dn_shrink`) are parameters and buffers of the model, so a saved `state_dict` carries them, and a loaded model
+  needs no `prepare`. Checkpoints of the versions with the lags do not load; they need the code of commit `a568238`.
 - **Unused arguments.** `forward` reads the time marks (its second argument) only with `dn_marks=1` and ignores the
   decoder input.
 
@@ -770,19 +780,19 @@ loss = forecast_loss(y, target, 0.8) + 0.5 * pair_loss(y, target, model.idx)
 | `scripts/robustness_check.py` | finished runs on perturbed look-back windows (noise, missing values, outages, delays) |
 | `scripts/band_change.py` | the change of the MSE that a run's corrections make, over the frequency bins of the horizon |
 | `scripts/efficiency.py` | parameters, the time of a training step and of inference, peak GPU memory; `--n_vars` for the scaling |
-| `scripts/cycle_check.py` | the anchor alone: its validation MSE under the day, the week and the shrunk week of a dataset, and its test errors |
+| `scripts/cycle_check.py` | the closed-form forecaster alone: its validation MSE under the day, the week and the shrunk week of a dataset, and its test errors |
 | `scripts/neighbour_check.py` | how closely the neighbours of every dataset move together, and its weekly shares, before training |
 | `scripts/data_check.py` | the defects of the data files: repeated and missing time stamps, NaN, the values -9999 and their effect |
-| `src/model/DLTNet.py` | the model, `Model(configs)` |
-| `src/layers/DLTNet_anchor.py` | the anchor: the cycle and the linear map in closed form |
-| `src/layers/DLTNet_neighbours.py` | the choice of the neighbours |
-| `src/layers/DLTNet_mixer.py` | the neighbour mixer (`--dn_backbone mixer`) |
-| `src/layers/DLTNet_mamba.py` | the Mamba-2 temporal path (`--dn_backbone mamba`) and the cycles |
+| `src/model/CloCo.py` | the model, `Model(configs)` |
+| `src/layers/closed_form.py` | the closed-form forecaster: the cycle and the linear map |
+| `src/layers/neighbours.py` | the choice of the neighbours |
+| `src/layers/mixer.py` | the neighbour mixer (`--dn_backbone mixer`) |
+| `src/layers/mamba.py` | the Mamba-2 temporal path (`--dn_backbone mamba`) and the cycles |
 | `src/data_provider/data_loader.py` | datasets, splits, scaling and windows |
 | `src/exp/exp_forecast.py` | training, validation and test |
 | `src/exp/finished.py` | finished runs, rebuilt from their result rows and checkpoints |
 | `src/utils/losses.py` | the forecast loss (FreDF's; the MSE with `--freq_loss 0`) and the pair loss |
-| `src/configs/` | the options of `run.py` |
+| `src/configs/` | the options of `run.py`: those of the model in `custom_CloCo.py`, the others in `common.py` |
 | `HISTORY.md` | the versions with the lags: their results, tests and decisions |
 | `results/v6/` | where the runs of this version are written; those of the first stage are in `results.zip` |
 | `results_gpu.tsv`, `results_gpu_v3.tsv`, `results_gpu_v3b.tsv` | GPU runs of the first and of the third version; of the third again (`v3`) and with FreDF's loss (`fredf`) |
@@ -799,8 +809,7 @@ loss = forecast_loss(y, target, 0.8) + 0.5 * pair_loss(y, target, model.idx)
 - **CPU time.** Use a GPU for ECL, Traffic, Solar and PEMS: an epoch of PEMS08 takes about 10 minutes on one CPU thread,
   one of ETTh1 about 30 s. The checks every 50 steps (`--val_steps 50`) add a pass over the validation split each time.
   The Mamba-2 path (`--dn_backbone mamba`) costs about three times the mixer on datasets with many variables.
-- **The anchor's fit** takes seconds on ETT and a few minutes on the largest datasets. It uses at most 2 million
-  training windows times variables; beyond that it takes every n-th window (`MAX_ROWS` in
-  `src/layers/DLTNet_anchor.py`).
+- **The closed-form fit** takes seconds on ETT and a few minutes on the largest datasets. It uses at most 2 million
+  training windows times variables; beyond that it takes every n-th window (`MAX_ROWS` in `src/layers/closed_form.py`).
 - **Reproducibility.** Runs on one CPU thread (`--threads 1`) are deterministic: rerunning a setting gives the same
   numbers.
