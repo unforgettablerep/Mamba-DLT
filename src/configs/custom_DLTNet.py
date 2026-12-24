@@ -17,7 +17,8 @@ def add_dltnet_parser(parser):
                              "first differences; random, k others drawn at random (seed --seed); all, every other variable")
     parser.add_argument("--dn_corr_len", type=int, default=8000, help="most recent training steps used to choose the neighbours")
     parser.add_argument("--dn_attend", type=str, default="both", choices=list(ATTEND),
-                        help="what a variable attends to in the mixer beside itself: both, its neighbours and the core token; neighbours; core")
+                        help="what a variable attends to in the mixer beside itself: both, its neighbours and the core token; neighbours; core; "
+                             "self, nothing (the same mixer without access to another variable)")
     parser.add_argument("--dn_blocks", type=int, default=2, help="mixer blocks")
     parser.add_argument("--dn_heads", type=int, default=4, help="attention heads of the mixer")
     parser.add_argument("--dn_ff", type=int, default=0, help="feed-forward width of the mixer (0: --d_model)")

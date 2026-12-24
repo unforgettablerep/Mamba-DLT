@@ -1,7 +1,7 @@
 """The experiments of the paper, each a list of jobs run on a pool of GPUs.
 
     python scripts/experiments.py main --gpus 0                       the configuration, every dataset and horizon (52 runs)
-    python scripts/experiments.py ablation --gpus 0,1                 the 13 trained variants, every dataset and horizon
+    python scripts/experiments.py ablation --gpus 0,1                 the 15 trained variants, every dataset and horizon
     python scripts/experiments.py sensitivity --gpus 0,1 --para 2     one hyperparameter at a time, horizon 96
     python scripts/experiments.py robustness --gpus 0                 perturbed test inputs on the trained runs (no training)
     python scripts/experiments.py analysis --gpus 0                   kappa, attention, error by lead time (no training)
@@ -20,16 +20,18 @@ scripts/experiment_tables.py turns them into tables. Robustness and analysis loa
 - main: the configuration, the defaults of run.py, on every dataset (--datasets) at its four horizons; label v6.
 - ablation (--variants, default ABLATION_ORDER): one part of the configuration changed per variant (ABLATION), every
   dataset at its four horizons; the label of the rows is the name of the variant. no_neighbours takes the neighbours away
-  whole, from the forecast and from the loss; no_mixer and no_pair_loss take one of the two; random_neighbours and
-  diff_neighbours choose others, and do not run on ETT and Exchange, where every other variable is a neighbour (k is at
-  most C - 1); core_only and no_core split the mixer. The variants the paper needs most come first. no_shrink, without the
-  lead-time shrinkage, needs no training: analysis gives it as kappa 0 on the checkpoints of v6 (--variants no_shrink
-  trains the configuration with --dn_shrink 0 instead, whose early stopping then sees the unshrunk validation MSE).
+  whole, from the forecast and from the loss, and the network of the mixer with them; no_mixer and no_pair_loss take one
+  of the two. self_only keeps the network and lets every variable read itself only, so its change is what the access to
+  the other variables is worth. core_only and no_core split the mixer; random_neighbours, diff_neighbours and
+  random_no_core choose other neighbours, and do not run on ETT and Exchange, where every other variable is one (k is at
+  most C - 1). The variants the paper needs most come first (ABLATION_ORDER). no_shrink, without the lead-time shrinkage,
+  needs no training: analysis gives it as kappa 0 on the checkpoints of v6 (--variants no_shrink trains the configuration
+  with --dn_shrink 0 instead, whose early stopping then sees the unshrunk validation MSE).
 - sensitivity (--params, default the first five of SWEEPS): one option at a time at the values of SWEEPS, the others at
   the configuration, at horizon 96 on ETTh1, ETTm1, Weather, ECL and PEMS08 (--datasets), with --seeds (default 2021);
   label sens_<option>_<value>. The configuration itself is the run of main (sens_default only where main has none). A
   value that gives the configuration on a dataset (k is at most C - 1) is not run.
-- robustness (--labels, default v6 and no_neighbours, the reference that reads no other variable):
+- robustness (--labels, default v6 and self_only, the reference: the same network, which reads no other variable):
   scripts/robustness_check.py on the trained runs of each label, every dataset: noise, missing values, sensor outages and
   clock delays at four levels each.
 - analysis: scripts/shrink_check.py (kappa 0 to 50; kappa.tsv) and scripts/attention_check.py (attention.tsv) on the runs
@@ -69,6 +71,8 @@ ABLATION = {                                                           # variant
     "diff_neighbours": (["--dn_neighbours", "diff"], "the neighbours by the correlation of the first differences"),
     "core_only": (["--dn_attend", "core"], "the mixer with the core token only"),
     "no_core": (["--dn_attend", "neighbours"], "the mixer without the core token"),
+    "random_no_core": (["--dn_neighbours", "random", "--dn_attend", "neighbours"], "random neighbours and no core token"),
+    "self_only": (["--dn_attend", "self"], "the mixer without another variable (every variable reads itself only)"),
     "global": (["--dn_global", "1"], "with the attention over all variables"),
     "no_anchor": (["--dn_anchor", "none"], "without the closed-form anchor (cycle and linear map learned from their initial values)"),
     "trained_anchor": (["--dn_anchor_lr", "1"], "the anchor trained with the rest"),
@@ -77,8 +81,9 @@ ABLATION = {                                                           # variant
     "no_shrink": (["--dn_shrink", "0"], "without the lead-time shrinkage"),
     "mse_loss": (["--freq_loss", "0"], "the MSE instead of the frequency loss"),
 }
-ABLATION_ORDER = [v for v in ABLATION if v != "no_shrink"]              # trained by default, in this order (no_shrink: analysis)
-CHOICE = ("random_neighbours", "diff_neighbours")                       # variants that only choose other neighbours
+FIRST = ("no_neighbours", "random_neighbours", "diff_neighbours", "core_only", "self_only", "no_core", "random_no_core")
+ABLATION_ORDER = [*FIRST, *(v for v in ABLATION if v not in FIRST and v != "no_shrink")]         # trained by default, in this order
+CHOICE = ("random_neighbours", "diff_neighbours", "random_no_core")     # variants that choose other neighbours
 SWEEPS = {                                                             # option of run.py: values (the configuration's among them)
     "dn_k": (2, 4, 8, 16),
     "pair_loss": (0.0, 0.25, 0.5, 1.0),
@@ -98,8 +103,8 @@ EFFICIENCY_SCALING = (("PEMS07", 96), ("Traffic", 96))
 EFFICIENCY_VARS = (100, 200, 400, 0)
 EFFICIENCY_VARIANTS = ("dltnet", "global", "dense", "ci")
 KAPPAS = (5, 10, 15, 20, 30, 50)
-ROBUSTNESS_LABELS = (LABEL, "no_neighbours")
-LEAD_LABELS = (LABEL, "no_neighbours", "no_mixer")                      # the runs whose error by lead time is measured
+ROBUSTNESS_LABELS = (LABEL, "self_only")
+LEAD_LABELS = (LABEL, "no_neighbours", "self_only")                     # the runs whose error by lead time is measured
 SEEDS = {"sensitivity": [2021], "seeds": [2022, 2023, 2024, 2025]}
 DEFAULTS = vars(parse_args(["--dataset", "ETTh1"]))
 
@@ -113,7 +118,8 @@ def horizons(dataset):
 
 
 def differs(label, dataset):
-    """False where a variant is the configuration itself: other neighbours (CHOICE) where every other variable is one"""
+    """False where a variant is another one, or the configuration itself: other neighbours (CHOICE) where every other
+    variable is one"""
     return label not in CHOICE or n_vars(dataset) - 1 > DEFAULTS["dn_k"]
 
 

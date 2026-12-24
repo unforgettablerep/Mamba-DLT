@@ -9,7 +9,8 @@ level the per-window normalisation takes out stays visible. A block lets every v
     key and value tells the variable itself from its neighbours;
     a core token: the attention-weighted mean of all variables, for the patterns they share;
     the time-mark tokens (--dn_marks; calendar features of the window, on the datasets with time stamps);
-then a feed-forward layer per token. --dn_attend leaves the core token or the neighbours out. With --dn_global a block also
+then a feed-forward layer per token. --dn_attend leaves the core token, the neighbours or both out; with both out (self) every
+variable reads itself alone: the same mixer without access to another variable. With --dn_global a block also
 lets every variable attend to all variables after its neighbours (full attention over the C tokens, as in iTransformer: a
 pre-norm residual layer between the two, its output starting at zero), for the dependencies the k neighbours miss. A
 linear head maps each token to the horizon; it starts at zero, so the mixer adds a correction to the channel-independent
@@ -22,7 +23,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 BACKBONES = ("ci", "mixer", "mamba")
-ATTEND = ("both", "neighbours", "core")
+ATTEND = ("both", "neighbours", "core", "self")
 
 
 class MixerBlock(nn.Module):
@@ -99,20 +100,20 @@ class NeighbourMixer(nn.Module):
     """[B, C, T] normalised windows and the neighbours [C, k] (+ window statistics [B, C, 3], time marks [B, M, T], extra
     features of every variable [B, C, extra_dim], e.g. the temporal path, cycle segments at the phase of the window
     [B, C, T]) -> [B, C, H], zero at initialisation. attend: both, the neighbours and the core tokens; neighbours or core,
-    only one of them beside the variable itself"""
+    only one of them beside the variable itself; self, the variable itself alone"""
 
     def __init__(self, T, H, D, n_blocks, n_heads, d_ff, dropout, stats=False, extra_dim=0, phase=False, n_cores=1, global_attn=False,
                  attend="both"):
         super().__init__()
         if attend not in ATTEND:
             raise ValueError("--dn_attend must be one of {}, got {}".format(ATTEND, attend))
-        self.use_neighbours = attend != "core"
+        self.use_neighbours = attend in ("both", "neighbours")
         self.embed = nn.Linear(T, D)
         self.stats = nn.Linear(3, D) if stats else None
         self.phase = nn.Linear(T, D) if phase else None                         # the periodic query
         self.extra = nn.Linear(extra_dim, D) if extra_dim else None             # extra features into the token
         self.extra_head = nn.Linear(extra_dim, H) if extra_dim else None        # and straight to the horizon
-        n_cores = n_cores if attend != "neighbours" else 0
+        n_cores = n_cores if attend in ("both", "core") else 0
         self.blocks = nn.ModuleList([MixerBlock(D, n_heads, d_ff, dropout, n_cores, global_attn) for _ in range(n_blocks)])
         self.norm = nn.LayerNorm(D)
         self.head = nn.Linear(D, H)

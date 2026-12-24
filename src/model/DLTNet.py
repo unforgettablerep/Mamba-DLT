@@ -30,7 +30,7 @@ class Model(nn.Module):
        an MLP shared by the variables (channel-independent; --dn_backbone ci stops here), and
        --dn_backbone mixer: the neighbour mixer (src/layers/DLTNet_mixer.py; channel-dependent), a correction that starts
        at zero: variable tokens that attend to themselves, to their neighbours and to a core token of all variables
-       (--dn_attend: only one of the two; --dn_global: then also to all variables); with --dn_cycle, every token also
+       (--dn_attend: only one of the two, or neither; --dn_global: then also to all variables); with --dn_cycle, every token also
        holds the segment of the variable's cycle at the phase of the window (the periodic query of TQNet);
        optional: the window mean, log standard deviation and level (where 0, the cycle, lies in the normalised window) in
        every token (--dn_stats), the time-mark tokens (--dn_marks);

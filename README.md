@@ -11,11 +11,13 @@ The training loss also compares the errors of every variable with those of its n
 zero, so training starts from the closed-form forecaster, and at long lead times they are shrunk toward it, the more the
 fewer horizons the training split holds.
 
-**Status (23 December 2026).** The versions until now also used the lags between the variables. The ablation found no gain
-in them, and this version is without them ([Why the lags were removed](#why-the-lags-were-removed)). It has been checked
-on the CPU and has not run on the GPU yet: [What has to run again](#what-has-to-run-again) lists the experiments, with
-their commands and GPU time. The results of the versions with the lags are in [HISTORY.md](HISTORY.md), and their last
-code is commit `a568238`.
+**Status (24 December 2026).** This version is without the lags between the variables, in which the ablation of the last
+one found no gain ([Why the lags were removed](#why-the-lags-were-removed)). The first stage of its GPU runs is done: the
+[results](#results) of the configuration and four variants of the neighbours. They show that the choice of the
+neighbours hardly matters, and they need one more control before anything can be said about their worth
+([What the first stage decided](#what-the-first-stage-decided)). [What has to run next](#what-has-to-run-next) lists that
+control and the other experiments with their commands and GPU time. The results of the versions with the lags are in
+[HISTORY.md](HISTORY.md), and their last code is commit `a568238`.
 
 The repository's name comes from the project DLTNet started from, a Mamba model with a lead-lag transfer. DLTNet needs
 neither: a Mamba-2 temporal path is optional (`--dn_backbone mamba`), and none of the GPU runs uses it. This repository
@@ -154,36 +156,64 @@ The test MSE and MAE of the configuration on the standardised scale: seed 2021, 
 (`results/v6/main.tsv`, label `v6`; `python scripts/results_table.py --readme` writes the tables here).
 
 <!-- results -->
-Not run yet: `python scripts/experiments.py main --gpus 0`.
+Each cell gives MSE / MAE (device: cuda, --dn_backbone mixer --dn_cycle 1 (a week) --dn_anchor probe --freq_loss 0.8 --dn_shrink 15).
+
+| Dataset | 96 | 192 | 336 | 720 | Mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ETTh1 | 0.364 / 0.389 | 0.410 / 0.418 | 0.451 / 0.441 | 0.476 / 0.475 | 0.425 / 0.431 |
+| ETTh2 | 0.290 / 0.343 | 0.380 / 0.401 | 0.418 / 0.433 | 0.425 / 0.449 | 0.378 / 0.406 |
+| ETTm1 | 0.300 / 0.344 | 0.346 / 0.372 | 0.378 / 0.399 | 0.426 / 0.431 | 0.363 / 0.386 |
+| ETTm2 | 0.164 / 0.253 | 0.235 / 0.300 | 0.295 / 0.339 | 0.398 / 0.399 | 0.273 / 0.323 |
+| Weather | 0.160 / 0.213 | 0.219 / 0.268 | 0.276 / 0.308 | 0.353 / 0.360 | 0.252 / 0.287 |
+| ECL | 0.131 / 0.224 | 0.147 / 0.240 | 0.159 / 0.255 | 0.191 / 0.288 | 0.157 / 0.252 |
+| Traffic | 0.394 / 0.249 | 0.417 / 0.258 | 0.436 / 0.266 | 0.475 / 0.286 | 0.430 / 0.265 |
+| Exchange | 0.083 / 0.198 | 0.172 / 0.293 | 0.319 / 0.407 | 0.823 / 0.681 | 0.349 / 0.395 |
+| Solar | 0.175 / 0.231 | 0.207 / 0.255 | 0.234 / 0.263 | 0.243 / 0.277 | 0.215 / 0.257 |
+
+| Dataset | 12 | 24 | 48 | 96 | Mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PEMS03 | 0.063 / 0.163 | 0.079 / 0.182 | 0.105 / 0.208 | 0.147 / 0.240 | 0.098 / 0.198 |
+| PEMS04 | 0.068 / 0.164 | 0.077 / 0.175 | 0.089 / 0.190 | 0.106 / 0.209 | 0.085 / 0.185 |
+| PEMS07 | 0.052 / 0.137 | 0.062 / 0.149 | 0.077 / 0.165 | 0.095 / 0.181 | 0.071 / 0.158 |
+| PEMS08 | 0.068 / 0.157 | 0.085 / 0.173 | 0.115 / 0.195 | 0.170 / 0.221 | 0.109 / 0.187 |
 <!-- /results -->
 
-**What to expect.** The nearest finished runs are those of the version with the lags without its transfer (`abl_f` in
-`results_gpu_v5.tsv`). They still have three smaller uses of the lags: the lag embeddings of the mixer and the offsets of
-the pair loss, for which the ablation found no gain, and the choice of the neighbours, which it did not test. Mean test
-MSE / MAE over the four horizons, and the mean change against the last configuration with the lags (`v4`). The anchor
-alone is the forecast that training starts from (`python scripts/cycle_check.py --dataset all --horizons all`: no
-training, on the CPU):
+The runs are in `results.zip` (`unzip results.zip` puts them into `results/v6/` of a fresh clone).
 
-| Dataset | The anchor alone | With the lags (`v4`) | Without the transfer (`abl_f`) | Change of the test MSE | Of the validation MSE |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| ETTh1 | 0.428 / 0.431 | 0.437 / 0.436 | 0.430 / 0.434 | -1.6% | +0.1% |
-| ETTh2 | 0.375 / 0.404 | 0.376 / 0.404 | 0.380 / 0.407 | +1.0% | -2.4% |
-| ETTm1 | 0.391 / 0.409 | 0.375 / 0.392 | 0.375 / 0.392 | -0.0% | +0.5% |
-| ETTm2 | 0.279 / 0.330 | 0.275 / 0.326 | 0.273 / 0.322 | -1.3% | -1.0% |
-| Weather | 0.292 / 0.340 | 0.244 / 0.278 | 0.245 / 0.282 | +0.9% | +0.2% |
-| ECL | 0.170 / 0.266 | 0.161 / 0.256 | 0.157 / 0.252 | -2.2% | -0.1% |
-| Traffic | 0.488 / 0.312 | 0.452 / 0.271 | 0.430 / 0.264 | -4.7% | -1.7% |
-| Exchange | 0.353 / 0.396 | 0.364 / 0.404 | 0.354 / 0.397 | -3.2% | -0.4% |
-| Solar | 0.248 / 0.323 | 0.206 / 0.252 | 0.211 / 0.255 | +3.1% | -0.0% |
-| PEMS03 | 0.121 / 0.219 | 0.101 / 0.199 | 0.098 / 0.198 | -2.0% | -0.8% |
-| PEMS04 | 0.095 / 0.200 | 0.086 / 0.185 | 0.085 / 0.184 | -1.7% | -0.3% |
-| PEMS07 | 0.080 / 0.168 | 0.073 / 0.158 | 0.071 / 0.158 | -2.9% | -0.4% |
-| PEMS08 | 0.130 / 0.204 | 0.119 / 0.190 | 0.115 / 0.188 | -3.4% | -4.2% |
-| Mean of the 52 changes | | | | -1.4% | -0.8% |
+**Beside the anchor and the version with the lags.** The anchor alone is the forecast that training starts from
+(`python scripts/cycle_check.py --dataset all --horizons all`: no training, on the CPU). `abl_f` is the nearest version
+with the lags: without the transfer, but with three smaller uses of them (`results_gpu_v5.tsv`). Test MSE / MAE, the mean
+over the four horizons, and the mean relative change of the MSE by this version (negative: better), below ± its standard
+error over the datasets:
 
-`python scripts/compare_latest.py` sets the test results beside those reported for the latest models (look-back 96);
-[Against the latest models](HISTORY.md#against-the-latest-models) has that table for `v4`, with the sources and what the
-comparison can and cannot say.
+| Dataset | The anchor alone | With the lags (`abl_f`) | This version (`v6`) | Validation, against the anchor | Validation, against `abl_f` | Test, against `abl_f` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ETTh1 | 0.428 / 0.431 | 0.430 / 0.434 | 0.425 / 0.431 | -1.4% | -0.2% | -1.1% |
+| ETTh2 | 0.375 / 0.404 | 0.380 / 0.407 | 0.378 / 0.406 | -2.0% | +0.6% | -0.6% |
+| ETTm1 | 0.391 / 0.409 | 0.375 / 0.392 | 0.363 / 0.386 | -6.5% | -0.3% | -3.0% |
+| ETTm2 | 0.279 / 0.330 | 0.273 / 0.322 | 0.273 / 0.323 | -2.9% | +0.4% | +0.2% |
+| Weather | 0.292 / 0.340 | 0.245 / 0.282 | 0.252 / 0.287 | -8.0% | +1.2% | +3.2% |
+| ECL | 0.170 / 0.266 | 0.157 / 0.252 | 0.157 / 0.252 | -8.1% | -0.9% | +0.3% |
+| Traffic | 0.488 / 0.312 | 0.430 / 0.264 | 0.430 / 0.265 | -8.8% | -0.1% | +0.2% |
+| Exchange | 0.353 / 0.396 | 0.354 / 0.397 | 0.349 / 0.395 | -5.5% | -0.4% | -0.5% |
+| Solar | 0.248 / 0.323 | 0.211 / 0.255 | 0.215 / 0.257 | -17.5% | +0.3% | +1.4% |
+| PEMS03 | 0.121 / 0.219 | 0.098 / 0.198 | 0.098 / 0.198 | -10.5% | +0.5% | +0.0% |
+| PEMS04 | 0.095 / 0.200 | 0.085 / 0.184 | 0.085 / 0.185 | -9.8% | -0.3% | -0.1% |
+| PEMS07 | 0.080 / 0.168 | 0.071 / 0.158 | 0.071 / 0.158 | -17.1% | +0.1% | +0.8% |
+| PEMS08 | 0.130 / 0.204 | 0.115 / 0.188 | 0.109 / 0.187 | -15.1% | -3.3% | -4.6% |
+| Mean of the 52 changes | | | | -8.7% ± 1.5 | -0.2% ± 0.3 | -0.3% ± 0.5 |
+
+Against the version with all its lags (`v4`) the change is -1.0% ± 0.6 on validation and -1.7% ± 0.9 on test. Weather is
+the exception: this version is worse there than both others, by 1.2% (`abl_f`) and 1.4% (`v4`) on validation and by 3.2%
+and 4.1% on test. On Solar it is level with `v4` on validation (+0.3%) and 4.4% worse on test.
+
+**Against the published results.** `python scripts/compare_latest.py` sets the test results beside those reported for the
+latest models (look-back 96, the mean over the horizons). Among the models of the paper's Table 1, DLTNet has the lowest
+MSE on six of the 13 datasets (ETTm1, ECL, Exchange, PEMS04, PEMS07, PEMS08) and the lowest MAE on four. It is 11% to 13%
+above the lowest MSE on PEMS03, Weather, ETTh2 and Solar, and 6% on Traffic. The script's list is longer: there
+Fredformer is lower on Exchange (0.333), which leaves five. [Against the latest
+models](HISTORY.md#against-the-latest-models) has that table for `v4`, with the sources and what the comparison can and
+cannot say.
 
 ## Why the lags were removed
 
@@ -210,9 +240,11 @@ datasets (positive: worse without the part):
   transfer or of the loss are set to zero, and the gain from the neighbours grows with the lead time (from 3.6% at the
   first step to 8.6% at the steps 25 to 48, on the datasets with 21 or more variables) instead of fading where the lags
   end.
-- **The neighbours and the comparison of their errors do help,** so they stay, at the same step: the mixer attends to the
+- **The mixer and the comparison of the errors do help,** so they stay, at the same step: the mixer attends to the
   neighbours without their lags, the loss compares the errors of a pair at the same step, and the neighbours are the
-  variables that move together inside the windows.
+  variables that move together inside the windows. `abl_o` takes the whole mixer away, not only its access to the
+  neighbours, so its change is no measure of the neighbours alone
+  ([What the first stage decided](#what-the-first-stage-decided)).
 - **One exception.** Three radiation variables of Weather count as led by up to 47 steps, through a weak correlation
   (0.1) with the temperature of the logger. Without the transfer their test MSE is 6% to 9% higher from step 7 on; that of
   Weather as a whole is 0.245 instead of 0.244.
@@ -256,8 +288,17 @@ Two checks compared them on the validation splits:
   as good as the old rule (0.9%). On Solar at 96 steps it was worse than `diff` at five of the six checks of the first 900
   steps, by 0.2% on average.
 
-These differences are small, and the GPU runs have to decide: `diff_neighbours` is a variant of the
-[ablation](#ablation), in the first of the two stages [below](#what-has-to-run-again).
+These differences are small, and the GPU runs decided: trained to the end, `diff` is 0.32% ± 0.20 worse than `window` on
+validation and level with it on test, so `window` stays. Random neighbours are not much worse either
+([What the first stage decided](#what-the-first-stage-decided)).
+
+**A choice by what a neighbour adds,** instead of by how closely it moves with the variable, is no sure improvement, so it
+is not in the code. In closed form (a ridge regression per variable, from the windows of the variable and of its
+neighbours to the errors of the anchor) the eight variables that lower the error most on the training split, chosen one
+after another, looked better than those of `window` on that split in all of seven settings, by 1.6 to 12.7 points. On the
+validation split they were better in three (Solar 96, PEMS03 96, PEMS04 12: by 0.4 to 2.0 points) and worse in four
+(Weather 96, ECL 96, PEMS08 12 and 96: by 0.6 to 4.8 points): with so many variables to choose from, the choice fits the
+noise.
 
 **Copies.** The PEMS files hold sensors with exactly the same series, and a copy of the variable itself or of a closer
 neighbour tells nothing new. With every pair counted whose differences have a correlation above 0.9999, 47% of the
@@ -273,66 +314,99 @@ of the paperlib framework (`main.zip` of unforgettablerep/paperlib): an ablation
 the full model, one hyperparameter at a time at horizon 96, perturbations of the standardised test inputs of trained
 models (zero-shot), and its efficiency protocol, whose records of eleven baselines stand beside DLTNet's.
 
-### What has to run again
+### What the first stage decided
 
-Everything that was trained with the lags describes a model that no longer exists, so every number of the paper that comes
-from a run of DLTNet has to come from this version. The GPU times are estimates for one RTX 4090 with one job at a time,
-from the training times of the nearest old variant there (`results_gpu_v4.tsv`, `results_gpu_v5.tsv`), less the share of
-the transfer, plus 15 s per run for loading, preparing and testing. The tables and figures are those of the draft of 24
-December 2026 (version 0.7), which leaves their cells blank until then.
+The configuration and four variants of the neighbours were uploaded on 24 December 2026 (code b428614, RTX 4090, seed
+2021): 220 runs, 10.5 hours of GPU time. The mean change of the validation MSE against `v6` decides, by rules that were
+written here before the runs. Mean ± its standard error over the datasets, positive: worse than the configuration
+(`python scripts/experiment_tables.py ablation`):
+
+| Variant | Validation, all 52 settings | Validation, C ≤ 8 | Validation, C ≥ 21 | Test, C ≥ 21 |
+| --- | ---: | ---: | ---: | ---: |
+| `no_neighbours` | +5.44% ± 1.23 | +1.35% ± 0.77 | +8.00% ± 1.24 | +9.25% ± 1.31 |
+| `core_only` | +0.65% ± 0.24 | +0.13% ± 0.18 | +0.98% ± 0.34 | +0.33% ± 0.41 |
+| `random_neighbours` | | | +0.81% ± 0.40 | -0.01% ± 0.55 |
+| `diff_neighbours` | | | +0.32% ± 0.20 | +0.03% ± 0.28 |
+
+- **The configuration stays.** `diff` is no better than `window`, and `v6` is level with the nearest old version
+  (`abl_f`: -0.19% ± 0.30).
+- **The choice of the neighbours hardly matters.** Random ones, or the core token alone, cost up to 1% on validation and
+  nothing measurable on test. By the rule set before, the paper may claim the mixing of the variables, but not the choice
+  of the neighbours.
+- **What the mixing is worth is open.** `no_neighbours` is clearly worse, but it takes away more than the other
+  variables: the whole mixer, 0.87 of the 0.92 million trained weights at 96 steps, with its attention blocks and the
+  periodic query, which the MLP does not have. Its change is an upper bound of what the access to the other variables
+  brings. The control was missing: `self_only` (`--dn_attend self`), the same mixer in which every variable reads itself
+  only.
+
+**A first look at `self_only` on the CPU:** seven settings, trained with every option of the configuration
+(`--device cpu --val_steps 200`, a quarter of the validations), beside the GPU runs of the other variants. The two
+machines agree: `no_neighbours` ends at a validation MSE of 0.4060 on the CPU and of 0.4059 on the GPU (Weather, 96
+steps). The changes of the validation / test MSE against `v6`:
+
+| Setting | `no_neighbours` (GPU) | `self_only` (CPU) | `core_only` (GPU) |
+| --- | ---: | ---: | ---: |
+| ETTh1 96 | +1.1% / -0.1% | -0.3% / +0.4% | -0.3% / -0.2% |
+| ETTm1 96 | +4.2% / +4.7% | +1.3% / +1.3% | +0.0% / +0.6% |
+| ETTm1 720 | +3.2% / +2.5% | +1.0% / +0.1% | +0.0% / +2.5% |
+| Exchange 96 | +2.8% / -0.6% | +3.3% / +0.1% | +0.2% / +1.5% |
+| Weather 96 | +7.2% / +17.1% | +0.6% / -0.3% | -0.6% / -0.9% |
+| Weather 336 | +4.9% / +6.3% | +1.6% / -1.3% | -0.1% / -2.7% |
+| PEMS08 12 | +6.4% / +6.2% | +4.4% / +4.0% | +1.0% / +0.4% |
+
+On Weather and ETTm1 most of what `no_neighbours` loses is the mixer's network: without access to another variable the
+mixer stays within 1.6% of the configuration on validation and within 1.3% on test. On PEMS08, and on the validation
+split of Exchange, most of it is the access. Seven settings with one seed are an indication, not a result, so the draft
+does not use them; the GPU runs decide. (The run on PEMS08 was stopped at epoch 14 of at most 20; its validation MSE had
+moved by 0.1% since epoch 8. The others stopped by themselves.)
+
+### What has to run next
+
+The GPU times are estimates for one RTX 4090 with one job at a time, from the training times of the first stage and of
+the nearest old variants (`results_gpu_v4.tsv`, `results_gpu_v5.tsv`; `v6` took 1.1 times `v4`), plus 16 s per run for
+loading, preparing and testing. The tables and figures are those of the draft of 24 December 2026 (version 0.8), which
+leaves their cells blank until then.
 
 | | `experiments.py` | What runs | Runs | GPU time | In the paper |
 | ---: | --- | --- | ---: | ---: | --- |
-| 1 | `main` | the configuration on the 13 datasets at 4 horizons | 52 | 2.3 h | Tables 1, 11 and 12, Figure 2c; every number of DLTNet in the text |
-| 2 | `ablation`, the choice of the neighbours | `no_neighbours`, `random_neighbours`, `diff_neighbours`, `core_only` | 168 | 7.0 h | Tables 2 and 11 to 13, Figure 3a |
-| | **First stage** | | **220** | **9.3 h** | |
-| 3 | `ablation`, the other uses of the neighbours | `no_mixer`, `no_pair_loss`, `no_core` | 156 | 5.6 h | Tables 2 and 13 |
-| 4 | `ablation`, the other parts | `global`, `no_anchor`, `trained_anchor`, `daily_cycle`, `no_cycle`, `mse_loss` | 312 | 15.3 h | Tables 2 and 13 |
-| 5 | `robustness` | `v6` and `no_neighbours` on perturbed test windows | no training | 0.5 h | Table 17 |
-| 6 | `analysis` | `kappa`, the attention, the error by lead time | no training | 0.3 h | Tables 8, 14 and 15, Figure 3b; the ablation row without the shrinkage |
-| 7 | `sensitivity` | 5 options, one at a time, at horizon 96 on 5 datasets | 78 | 2.4 h | Table 16 |
+| 1 | `ablation --variants self_only` | **the control: the same mixer without access to another variable** | 52 | 2.3 h | the first question of the paper; Tables 2 and 13, Figure 3a |
+| 2 | `ablation --variants no_core random_no_core` | chosen and random neighbours without the core token, which hands every variable a summary of all others | 84 | 4.6 h | Tables 2 and 13 |
+| 3 | `ablation --variants no_mixer no_pair_loss` | the shares of the mixer and of the pair loss | 104 | 4.0 h | Tables 2 and 13 |
+| 4 | `ablation`, the other parts | `global`, `no_anchor`, `trained_anchor`, `daily_cycle`, `no_cycle`, `mse_loss` | 312 | 19 h | Tables 2 and 13 |
+| 5 | `robustness` | `v6` and `self_only` on perturbed test windows | no training | 0.5 h | Table 17 |
+| 6 | `analysis` | `kappa`, the attention, the error by lead time of `v6`, `no_neighbours` and `self_only` | no training | 0.3 h | Tables 8, 14 and 15, Figure 3b; the ablation row without the shrinkage |
+| 7 | `sensitivity` | 5 options, one at a time, at horizon 96 on 5 datasets | 78 | 2.7 h | Table 16 |
 | 8 | `efficiency` | 4 trained settings and 32 that are only timed, alone on the GPU | 4 | 0.8 h | Tables 3 and 18 |
-| | **Second stage** | | **550** | **25 h** | |
-| | **All of them** | | **770** | **34 h** | |
-| 9 | `seeds` (optional) | the configuration with the seeds 2022 to 2025 | 208 | 9.3 h | the spread of Table 1 |
+| | **All of them** | | **634** | **34 h** | |
+| 9 | `seeds` (optional) | the configuration with the seeds 2022 to 2025 | 208 | 12 h | the spread of Table 1 |
 
-**First stage: do the neighbours help, and how should they be chosen?** They are the one idea left, so this comes first:
+**First row 1, alone.** It decides what the paper can say, and whether the method stays as it is:
 
 ```bash
 git pull
-python scripts/experiments.py main ablation --variants no_neighbours random_neighbours diff_neighbours core_only --gpus 0
-python scripts/results_table.py                              # the test MSE and MAE of every setting
-python scripts/compare_latest.py                             # against the published results
-python scripts/experiment_tables.py ablation                 # the four variants against the configuration
-python scripts/compare_runs.py --new v6 --base_file results_gpu_v5.tsv --base abl_f     # against the nearest old runs
-python scripts/compare_runs.py --new v6 --base_file results_gpu_v4.tsv --base v4        # against the version with the lags
+python scripts/experiments.py ablation --variants self_only --gpus 0
+python scripts/experiment_tables.py ablation                 # self_only against the configuration
 ```
 
-The mean change of the validation MSE decides (`Δval` in the table of the ablation; positive: worse than the
-configuration):
+- **`self_only` clearly worse than `v6`** (by more than two standard errors, on the datasets with C ≥ 21): the access to
+  the other variables helps, and this change is the number that the paper gives for it.
+- **`self_only` level with `v6`:** the gain of the mixer comes from its network, and the paper cannot claim anything for
+  the neighbours. The method then has to change before the other rows run, because all of them describe the
+  configuration.
 
-- **`no_neighbours`** should be clearly worse: the information of the neighbours helps. With the lags it was +4.3%.
-- **`random_neighbours` and `core_only`** should be worse too: then it is the chosen neighbours that help, and not any
-  other variables. With the lags, random neighbours were no clear loss on the eight datasets with more than 8 variables
-  (+0.8% ± 0.7). If they are none here either, the paper can claim the mixing of the variables, but not the choice of the
-  neighbours.
-- **`diff_neighbours`** tells which rule is the better one. If it is this one, it should become the rule of the
-  configuration before the second stage.
-- **`v6` against `abl_f`** should be about zero or below.
-
-One setting says little. With the lags, the same neighbours in another order (random ones on ETT and Exchange) changed the
-validation MSE of a setting by 1.2% (standard deviation), so only means over many settings count.
-
-**Second stage: the rest of the paper.** The command can be stopped at any time; given again, it resumes where it stopped,
-and it leaves out what the first stage has done:
+**Then the rest.** The command can be stopped at any time; given again, it resumes where it stopped, and it leaves out
+what is there already:
 
 ```bash
 python scripts/experiments.py ablation robustness analysis sensitivity efficiency --gpus 0
 python scripts/experiments.py seeds --gpus 0                 # optional
 ```
 
-Robustness and analysis read the checkpoints of `main` and of the ablation, so they come after them and on the same
-machine. After each stage, upload the folder `results/v6/`; a part of its files can come alone.
+Robustness and analysis read the checkpoints of `main` and of the ablation, so they run on the machine that trained them.
+Upload the folder `results/v6/` after row 1 and at the end; a part of its files can come alone.
+
+One setting says little. With the lags, the same neighbours in another order (random ones on ETT and Exchange) changed
+the validation MSE of a setting by 1.2% (standard deviation), so only means over many settings count.
 
 **What does not have to run again:**
 
@@ -362,10 +436,10 @@ and the training times in such rows are no timings. The label of this version is
 | Experiment | Training | Result file in `results/v6/` | Label of the rows |
 | --- | --- | --- | --- |
 | `main` | 52 runs | `main.tsv` | `v6` |
-| `ablation` | 52 runs per variant (`random_neighbours`, `diff_neighbours`: 32) | `ablation.tsv` | the name of the variant |
+| `ablation` | 52 runs per variant (`random_neighbours`, `diff_neighbours`, `random_no_core`: 32) | `ablation.tsv` | the name of the variant |
 | `sensitivity` | one run per value and dataset; the configuration is the run of `main` | `sensitivity.tsv` | `sens_<option>_<value>` |
-| `robustness` | none: the checkpoints of `v6` and `no_neighbours` (`--labels`) | `robustness.tsv` | the label of the runs |
-| `analysis` | none: the checkpoints of `v6`, by lead time also those of `no_neighbours` and `no_mixer` | `kappa.tsv`, `attention.tsv`, `leads.tsv` | the label of the runs |
+| `robustness` | none: the checkpoints of `v6` and `self_only` (`--labels`) | `robustness.tsv` | the label of the runs |
+| `analysis` | none: the checkpoints of `v6`, by lead time also those of `no_neighbours` and `self_only` | `kappa.tsv`, `attention.tsv`, `leads.tsv` | the label of the runs |
 | `efficiency` | four runs at batch 16; the rest timing only | `efficiency.tsv` | the variant |
 | `seeds` | 52 runs per seed | `seeds.tsv` | `v6` |
 
@@ -378,19 +452,21 @@ python scripts/experiment_tables.py efficiency --baselines <paperlib>/output/eff
 ### Ablation
 
 Every variant changes one part of the configuration, every other option at its default, and runs on all 52 settings;
-`random_neighbours` and `diff_neighbours` leave out the 20 of ETT and Exchange, where every other variable is a neighbour
-whatever the choice. The first seven take the neighbours apart, the question of the paper; the others test the parts that
-the model takes from elsewhere.
+`random_neighbours`, `diff_neighbours` and `random_no_core` leave out the 20 of ETT and Exchange, where every other
+variable is a neighbour whatever the choice. The first nine take the neighbours apart, the question of the paper; the
+others test the parts that the model takes from elsewhere.
 
 | Variant | Options | What it tells |
 | --- | --- | --- |
-| `no_neighbours` | `--dn_backbone ci --pair_loss 0` | what the neighbours are worth in all: no path between the variables, neither in the forecast nor in the loss |
-| `no_mixer` | `--dn_backbone ci` | what they are worth in the forecast: the pair loss stays |
-| `no_pair_loss` | `--pair_loss 0` | what they are worth in the loss: the mixer stays |
+| `self_only` | `--dn_attend self` | what the access to the other variables is worth in the forecast: the same mixer, in which every variable reads itself only |
+| `no_neighbours` | `--dn_backbone ci --pair_loss 0` | the mixer, its network included, and the pair loss: no path between the variables, neither in the forecast nor in the loss |
+| `no_mixer` | `--dn_backbone ci` | the mixer, its network included: the pair loss stays |
+| `no_pair_loss` | `--pair_loss 0` | the neighbours in the loss: the mixer stays |
 | `random_neighbours` | `--dn_neighbours random` | does the choice matter: as many neighbours, drawn at random, in the mixer and the loss |
 | `diff_neighbours` | `--dn_neighbours diff` | the rule of the choice: the correlation of the first differences instead of that inside the windows |
 | `core_only` | `--dn_attend core` | the mixer without the neighbours: only the core token, the mean of all variables |
 | `no_core` | `--dn_attend neighbours` | the mixer without the core token: only the neighbours |
+| `random_no_core` | `--dn_neighbours random --dn_attend neighbours` | random neighbours where no core token hands every variable a summary of all others |
 | `global` | `--dn_global 1` | do the variables beyond the neighbours add anything: also an attention over all variables |
 | `no_anchor` | `--dn_anchor none` | the closed form: the cycle and the linear map learned from their initial values; the shrinkage is off with it |
 | `trained_anchor` | `--dn_anchor_lr 1` | the fixed anchor: trained with the rest |
@@ -399,9 +475,11 @@ the model takes from elsewhere.
 | `mse_loss` | `--freq_loss 0` | FreDF's loss: the MSE |
 | `no_shrink` | `--dn_shrink 0` | the shrinkage by lead time; no training: `analysis` gives it as `kappa` 0 on the checkpoints of `v6` |
 
-`diff_neighbours`, `core_only` and `no_core` are new. In the version with the lags random neighbours did as well as the
-chosen ones on average, and the core token took 32% to 51% of the attention on ECL, Traffic, Solar and PEMS: the last two
-variants separate what the neighbours give from what the mean of all variables gives.
+The mixer reads from two sources, the neighbours and the core token, and the neighbours are chosen, random or none. All
+six combinations are runs of the same network: `self_only` (none, no core token), `core_only` (none), `random_no_core`,
+`random_neighbours`, `no_core` and the configuration itself. In the version with the lags the core token took 32% to 51%
+of the attention on ECL, Traffic, Solar and PEMS, so it may hide what the choice of the neighbours is worth: compare
+`no_core` with `random_no_core`.
 
 `python scripts/experiment_tables.py ablation` gives the test MSE per dataset and, against `v6`, the mean relative
 change of the validation and of the test MSE over the settings both have, with its standard error over the datasets.
@@ -434,7 +512,8 @@ against the configuration; the configuration stays as it is, chosen before on va
 
 No training (`scripts/robustness_check.py`): the checkpoints of the runs of a label forecast every test window from its
 clean look-back window and from the window perturbed, at four levels of each perturbation. The targets stay clean, and
-the errors are measured on the standardised scale, as in training.
+the errors are measured on the standardised scale, as in training. The reference for `v6` is `self_only`, the same network
+without access to another variable.
 
 | Perturbation | Levels | What happens to the look-back window |
 | --- | --- | --- |
@@ -446,8 +525,8 @@ the errors are measured on the standardised scale, as in training.
 Outages and delays test the neighbours at their weak points: a model that reads its neighbours may forecast a variable
 worse when a neighbour fails or its clock drifts. Under an outage the rows also give the MSE over the variables that did
 not fail against that of the clean windows on the same values (`change_kept`): 0 for a channel-independent model such as
-`no_neighbours`, the reference for `v6`. The perturbations are drawn from generators seeded by the dataset, the horizon,
-the perturbation and its level, not by the label, so every label is scored on the same perturbed windows.
+`self_only`. The perturbations are drawn from generators seeded by the dataset, the horizon, the perturbation and its
+level, not by the label, so every label is scored on the same perturbed windows.
 
 ### Efficiency
 
@@ -476,7 +555,7 @@ the perturbation and its level, not by the label, so every label is scored on th
 `analysis` runs `scripts/shrink_check.py` (the validation and test MSE of the checkpoints of `v6` at `kappa` 0, 5, 10,
 15, 20, 30 and 50, without training again), `scripts/attention_check.py` (the attention of the mixer on the variable
 itself, on the core token and on each of its neighbours, the most correlated first) and, on `v6`, `no_neighbours` and
-`no_mixer`, `scripts/lead_check.py`: the validation and test MSE by lead time, so that `python
+`self_only`, `scripts/lead_check.py`: the validation and test MSE by lead time, so that `python
 scripts/experiment_tables.py leads` shows at which lead times the neighbours help. `seeds` trains the configuration on all
 52 settings with the seeds 2022 to 2025, for the spread of the main results over seeds.
 
@@ -624,7 +703,7 @@ the anchor alone, without training.
 | `--dn_k` | 8 | neighbours of every variable (at most all the others) |
 | `--dn_neighbours` | `window` | `window` (the `k` variables with the largest absolute correlation inside the look-back windows, the cycle taken out), `diff` (those with the largest absolute correlation of the first differences), `random` (`k` others drawn at random, seeded by `--seed`), `all` (every other variable) |
 | `--dn_corr_len` | 8000 | most recent training steps used to choose the neighbours |
-| `--dn_attend` | `both` | what a variable attends to in the mixer beside itself: `both` (its neighbours and the core token), `neighbours`, `core` |
+| `--dn_attend` | `both` | what a variable attends to in the mixer beside itself: `both` (its neighbours and the core token), `neighbours`, `core`, `self` (nothing: the same mixer without access to another variable) |
 | `--dn_cycle` | 1 | the cycle of every variable, over a week (0: off) |
 | `--dn_blocks`, `--dn_heads`, `--dn_ff` | 2, 4, 0 | mixer blocks, attention heads, feed-forward width (0: `--d_model`) |
 | `--dn_stats` | 0 | window mean, log standard deviation and level (where the cycle lies in the normalised window) in the mixer tokens |
@@ -705,11 +784,11 @@ loss = forecast_loss(y, target, 0.8) + 0.5 * pair_loss(y, target, model.idx)
 | `src/utils/losses.py` | the forecast loss (FreDF's; the MSE with `--freq_loss 0`) and the pair loss |
 | `src/configs/` | the options of `run.py` |
 | `HISTORY.md` | the versions with the lags: their results, tests and decisions |
-| `results/v6/` | the runs of this version |
+| `results/v6/` | where the runs of this version are written; those of the first stage are in `results.zip` |
 | `results_gpu.tsv`, `results_gpu_v3.tsv`, `results_gpu_v3b.tsv` | GPU runs of the first and of the third version; of the third again (`v3`) and with FreDF's loss (`fredf`) |
 | `results_gpu_v4.tsv` | GPU runs of the last configuration with the lags (`v4`; on Weather its last rows are those of `clock`), the daily cycle (`day`), all variables (`global`) and Weather under the data rules (`sentinel`: the first, `clock`: both); of a setting the last row counts |
 | `results_gpu_v5.tsv` | GPU runs of the other variants of its ablation (`abl_<letter>`), 52 settings each; of a setting the last row counts |
-| `results.zip` | the other results of the version with the lags: the curve of `kappa`, the attention, the error by lead time, the sensitivity, the robustness and the efficiency (23 December 2026) |
+| `results.zip` | the runs of the first stage of this version (`results/v6/main.tsv`, `results/v6/ablation.tsv`, 24 December 2026); the other results of the version with the lags: the curve of `kappa`, the attention, the error by lead time, the sensitivity, the robustness and the efficiency (23 December 2026) |
 | `results/results.tsv` | CPU runs of the first version |
 
 ## Notes

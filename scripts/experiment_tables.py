@@ -160,7 +160,7 @@ def ablation(o):
           "with a lower validation MSE.\n")
     print(table(["Variant"] + datasets + ["Δval", "lower", "Δtest", "settings"], rows))
     if any(name in CHOICE and name not in missing for name in ABLATION):
-        print("\n{}: not run where every other variable is a neighbour, as in the configuration (ETT, Exchange).".format(" and ".join(CHOICE)))
+        print("\n{}: not run where every other variable is a neighbour, whatever the choice (ETT, Exchange).".format(", ".join(CHOICE)))
     if missing:
         print("\nNot run yet: {}.".format(", ".join(missing)))
 
