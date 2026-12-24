@@ -372,7 +372,7 @@ moved by 0.1% since epoch 8. The others stopped by themselves.)
 
 The GPU times are estimates for one RTX 4090 with one job at a time, from the training times of the first stage and of
 the nearest old variants (`results_gpu_v4.tsv`, `results_gpu_v5.tsv`; `v6` took 1.1 times `v4`), plus 16 s per run for
-loading, preparing and testing. The tables and figures are those of the draft of 24 December 2026 (version 0.9), which
+loading, preparing and testing. The tables and figures are those of the draft of 24 December 2026 (version 0.10), which
 leaves their cells blank until then.
 
 | | `experiments.py` | What runs | Runs | GPU time | In the paper |
@@ -421,7 +421,7 @@ the validation MSE of a setting by 1.2% (standard deviation), so only means over
 - **The study of the lags** (`abl_f`, `abl_g`, `abl_h`, `abl_p`, `abl_q`, `abl_r` and the error by lead time of the
   versions with them) is complete: it is the reason for the change, and Appendix F of the draft reports it. The variant
   (s) that was still open is not needed any more.
-- **What does not depend on a trained model** is in the draft already (Table 5, Figure 2): the errors of the closed-form
+- **What does not depend on a trained model** is in the draft already (Table 5): the errors of the closed-form
   forecaster alone under each cycle (`python scripts/cycle_check.py --dataset all --horizons all --out closed_form.tsv`),
   and the correlations and copies of the neighbours (`python scripts/neighbour_check.py --out neighbours.tsv`). Both run
   on a CPU.
