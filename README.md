@@ -160,24 +160,26 @@ Not run yet: `python scripts/experiments.py main --gpus 0`.
 **What to expect.** The nearest finished runs are those of the version with the lags without its transfer (`abl_f` in
 `results_gpu_v5.tsv`). They still have three smaller uses of the lags: the lag embeddings of the mixer and the offsets of
 the pair loss, for which the ablation found no gain, and the choice of the neighbours, which it did not test. Mean test
-MSE / MAE over the four horizons, and the mean change against the last configuration with the lags (`v4`):
+MSE / MAE over the four horizons, and the mean change against the last configuration with the lags (`v4`). The anchor
+alone is the forecast that training starts from (`python scripts/cycle_check.py --dataset all --horizons all`: no
+training, on the CPU):
 
-| Dataset | With the lags (`v4`) | Without the transfer (`abl_f`) | Change of the test MSE | Of the validation MSE |
-| --- | ---: | ---: | ---: | ---: |
-| ETTh1 | 0.437 / 0.436 | 0.430 / 0.434 | -1.6% | +0.1% |
-| ETTh2 | 0.376 / 0.404 | 0.380 / 0.407 | +1.0% | -2.4% |
-| ETTm1 | 0.375 / 0.392 | 0.375 / 0.392 | -0.0% | +0.5% |
-| ETTm2 | 0.275 / 0.326 | 0.273 / 0.322 | -1.3% | -1.0% |
-| Weather | 0.244 / 0.278 | 0.245 / 0.282 | +0.9% | +0.2% |
-| ECL | 0.161 / 0.256 | 0.157 / 0.252 | -2.2% | -0.1% |
-| Traffic | 0.452 / 0.271 | 0.430 / 0.264 | -4.7% | -1.7% |
-| Exchange | 0.364 / 0.404 | 0.354 / 0.397 | -3.2% | -0.4% |
-| Solar | 0.206 / 0.252 | 0.211 / 0.255 | +3.1% | -0.0% |
-| PEMS03 | 0.101 / 0.199 | 0.098 / 0.198 | -2.0% | -0.8% |
-| PEMS04 | 0.086 / 0.185 | 0.085 / 0.184 | -1.7% | -0.3% |
-| PEMS07 | 0.073 / 0.158 | 0.071 / 0.158 | -2.9% | -0.4% |
-| PEMS08 | 0.119 / 0.190 | 0.115 / 0.188 | -3.4% | -4.2% |
-| Mean of the 52 changes | | | -1.4% | -0.8% |
+| Dataset | The anchor alone | With the lags (`v4`) | Without the transfer (`abl_f`) | Change of the test MSE | Of the validation MSE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ETTh1 | 0.428 / 0.431 | 0.437 / 0.436 | 0.430 / 0.434 | -1.6% | +0.1% |
+| ETTh2 | 0.375 / 0.404 | 0.376 / 0.404 | 0.380 / 0.407 | +1.0% | -2.4% |
+| ETTm1 | 0.391 / 0.409 | 0.375 / 0.392 | 0.375 / 0.392 | -0.0% | +0.5% |
+| ETTm2 | 0.279 / 0.330 | 0.275 / 0.326 | 0.273 / 0.322 | -1.3% | -1.0% |
+| Weather | 0.292 / 0.340 | 0.244 / 0.278 | 0.245 / 0.282 | +0.9% | +0.2% |
+| ECL | 0.170 / 0.266 | 0.161 / 0.256 | 0.157 / 0.252 | -2.2% | -0.1% |
+| Traffic | 0.488 / 0.312 | 0.452 / 0.271 | 0.430 / 0.264 | -4.7% | -1.7% |
+| Exchange | 0.353 / 0.396 | 0.364 / 0.404 | 0.354 / 0.397 | -3.2% | -0.4% |
+| Solar | 0.248 / 0.323 | 0.206 / 0.252 | 0.211 / 0.255 | +3.1% | -0.0% |
+| PEMS03 | 0.121 / 0.219 | 0.101 / 0.199 | 0.098 / 0.198 | -2.0% | -0.8% |
+| PEMS04 | 0.095 / 0.200 | 0.086 / 0.185 | 0.085 / 0.184 | -1.7% | -0.3% |
+| PEMS07 | 0.080 / 0.168 | 0.073 / 0.158 | 0.071 / 0.158 | -2.9% | -0.4% |
+| PEMS08 | 0.130 / 0.204 | 0.119 / 0.190 | 0.115 / 0.188 | -3.4% | -4.2% |
+| Mean of the 52 changes | | | | -1.4% | -0.8% |
 
 `python scripts/compare_latest.py` sets the test results beside those reported for the latest models (look-back 96);
 [Against the latest models](HISTORY.md#against-the-latest-models) has that table for `v4`, with the sources and what the
@@ -276,20 +278,20 @@ models (zero-shot), and its efficiency protocol, whose records of eleven baselin
 Everything that was trained with the lags describes a model that no longer exists, so every number of the paper that comes
 from a run of DLTNet has to come from this version. The GPU times are estimates for one RTX 4090 with one job at a time,
 from the training times of the nearest old variant there (`results_gpu_v4.tsv`, `results_gpu_v5.tsv`), less the share of
-the transfer, plus 15 s per run for loading, preparing and testing. The tables and figures are those of the draft of 23
-December 2026 (version 0.6).
+the transfer, plus 15 s per run for loading, preparing and testing. The tables and figures are those of the draft of 24
+December 2026 (version 0.7), which leaves their cells blank until then.
 
 | | `experiments.py` | What runs | Runs | GPU time | In the paper |
 | ---: | --- | --- | ---: | ---: | --- |
-| 1 | `main` | the configuration on the 13 datasets at 4 horizons | 52 | 2.3 h | Tables 1, 10 and 11; every number of DLTNet in the text |
-| 2 | `ablation`, the choice of the neighbours | `no_neighbours`, `random_neighbours`, `diff_neighbours`, `core_only` | 168 | 7.0 h | Tables 2, 5 and 12, Figure 2b |
+| 1 | `main` | the configuration on the 13 datasets at 4 horizons | 52 | 2.3 h | Tables 1, 11 and 12, Figure 2c; every number of DLTNet in the text |
+| 2 | `ablation`, the choice of the neighbours | `no_neighbours`, `random_neighbours`, `diff_neighbours`, `core_only` | 168 | 7.0 h | Tables 2 and 11 to 13, Figure 3a |
 | | **First stage** | | **220** | **9.3 h** | |
-| 3 | `ablation`, the other uses of the neighbours | `no_mixer`, `no_pair_loss`, `no_core` | 156 | 5.6 h | Tables 2, 5 and 12 |
-| 4 | `ablation`, the other parts | `global`, `no_anchor`, `trained_anchor`, `daily_cycle`, `no_cycle`, `mse_loss` | 312 | 15.3 h | Tables 2, 5 and 12 |
-| 5 | `robustness` | `v6` and `no_neighbours` on perturbed test windows | no training | 0.5 h | Table 16 |
-| 6 | `analysis` | `kappa`, the attention, the error by lead time | no training | 0.3 h | Tables 8, 13 and 14, Figure 2c; the ablation row without the shrinkage |
-| 7 | `sensitivity` | 5 options, one at a time, at horizon 96 on 5 datasets | 78 | 2.4 h | Table 15 |
-| 8 | `efficiency` | 4 trained settings and 32 that are only timed, alone on the GPU | 4 | 0.8 h | Tables 3 and 17 |
+| 3 | `ablation`, the other uses of the neighbours | `no_mixer`, `no_pair_loss`, `no_core` | 156 | 5.6 h | Tables 2 and 13 |
+| 4 | `ablation`, the other parts | `global`, `no_anchor`, `trained_anchor`, `daily_cycle`, `no_cycle`, `mse_loss` | 312 | 15.3 h | Tables 2 and 13 |
+| 5 | `robustness` | `v6` and `no_neighbours` on perturbed test windows | no training | 0.5 h | Table 17 |
+| 6 | `analysis` | `kappa`, the attention, the error by lead time | no training | 0.3 h | Tables 8, 14 and 15, Figure 3b; the ablation row without the shrinkage |
+| 7 | `sensitivity` | 5 options, one at a time, at horizon 96 on 5 datasets | 78 | 2.4 h | Table 16 |
+| 8 | `efficiency` | 4 trained settings and 32 that are only timed, alone on the GPU | 4 | 0.8 h | Tables 3 and 18 |
 | | **Second stage** | | **550** | **25 h** | |
 | | **All of them** | | **770** | **34 h** | |
 | 9 | `seeds` (optional) | the configuration with the seeds 2022 to 2025 | 208 | 9.3 h | the spread of Table 1 |
@@ -335,11 +337,11 @@ machine. After each stage, upload the folder `results/v6/`; a part of its files 
 **What does not have to run again:**
 
 - **The study of the lags** (`abl_f`, `abl_g`, `abl_h`, `abl_p`, `abl_q`, `abl_r` and the error by lead time of the
-  versions with them) is complete: it is the reason for the change and can go into the appendix as it is. The variant (s)
-  that was still open is not needed any more.
-- **What does not depend on a trained model:** the validation MSE of the anchor alone ([Normalisation](#normalisation),
-  the cycles), the defects of the data files, the statistics of the datasets. The table of the neighbours does change, but
-  `python scripts/neighbour_check.py --out neighbours.tsv` gives it on a CPU in a minute or two.
+  versions with them) is complete: it is the reason for the change, and Appendix F of the draft reports it. The variant
+  (s) that was still open is not needed any more.
+- **What does not depend on a trained model** is in the draft already (Table 5, Figure 2): the errors of the anchor alone
+  under each cycle (`python scripts/cycle_check.py --dataset all --horizons all --out anchor.tsv`), and the correlations
+  and copies of the neighbours (`python scripts/neighbour_check.py --out neighbours.tsv`). Both run on a CPU.
 - **The published results** of the other models.
 - **The tests that chose the configuration.** The data rules of Weather stand. FreDF's loss, the weekly cycle and `kappa`
   stand too, and the ablation and the analysis above test them again on this version.
@@ -689,7 +691,7 @@ loss = forecast_loss(y, target, 0.8) + 0.5 * pair_loss(y, target, model.idx)
 | `scripts/robustness_check.py` | finished runs on perturbed look-back windows (noise, missing values, outages, delays) |
 | `scripts/band_change.py` | the change of the MSE that a run's corrections make, over the frequency bins of the horizon |
 | `scripts/efficiency.py` | parameters, the time of a training step and of inference, peak GPU memory; `--n_vars` for the scaling |
-| `scripts/cycle_check.py` | the anchor alone under the day, the week and the shrunk week of a dataset, on the validation split |
+| `scripts/cycle_check.py` | the anchor alone: its validation MSE under the day, the week and the shrunk week of a dataset, and its test errors |
 | `scripts/neighbour_check.py` | how closely the neighbours of every dataset move together, and its weekly shares, before training |
 | `scripts/data_check.py` | the defects of the data files: repeated and missing time stamps, NaN, the values -9999 and their effect |
 | `src/model/DLTNet.py` | the model, `Model(configs)` |
