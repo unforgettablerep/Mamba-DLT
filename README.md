@@ -74,7 +74,7 @@ With the defaults:
    the windows. So they are chosen on what the mixer reads. They stay fixed, and the mixer and the pair loss use the same
    ones.
 4. **Corrections.** Two learned parts add to the closed-form forecast. Each starts at zero (its output layer), so the
-   untrained model is the closed-form forecaster:
+   model is the closed-form forecaster before the first gradient step:
    - **MLP.** An MLP of the window with one hidden layer of `--d_model` units, shared by the variables
      (channel-independent).
    - **Neighbour mixer** (channel-dependent):
@@ -372,19 +372,19 @@ moved by 0.1% since epoch 8. The others stopped by themselves.)
 
 The GPU times are estimates for one RTX 4090 with one job at a time, from the training times of the first stage and of
 the nearest old variants (`results_gpu_v4.tsv`, `results_gpu_v5.tsv`; `v6` took 1.1 times `v4`), plus 16 s per run for
-loading, preparing and testing. The tables and figures are those of the draft of 24 December 2026 (version 0.10), which
-leaves their cells blank until then.
+loading, preparing and testing. The tables and figures are those of the draft of 24 December 2026 (version 0.11, for
+ICIC 2027), which leaves their cells blank until then; those with an S are in its supplement.
 
 | | `experiments.py` | What runs | Runs | GPU time | In the paper |
 | ---: | --- | --- | ---: | ---: | --- |
-| 1 | `ablation --variants self_only` | **the control: the same mixer without access to another variable** | 52 | 2.3 h | the first question of the paper; Tables 2 and 13, Figure 3a |
-| 2 | `ablation --variants no_core random_no_core` | chosen and random neighbours without the core token, which hands every variable a summary of all others | 84 | 4.6 h | Tables 2 and 13 |
-| 3 | `ablation --variants no_mixer no_pair_loss` | the shares of the mixer and of the pair loss | 104 | 4.0 h | Tables 2 and 13 |
-| 4 | `ablation`, the other parts | `global`, `no_closed_form`, `trained_closed_form`, `daily_cycle`, `no_cycle`, `mse_loss` | 312 | 19 h | Tables 2 and 13 |
-| 5 | `robustness` | `v6` and `self_only` on perturbed test windows | no training | 0.5 h | Table 17 |
-| 6 | `analysis` | `kappa`, the attention, the error by lead time of `v6`, `no_neighbours` and `self_only` | no training | 0.3 h | Tables 8, 14 and 15, Figure 3b; the ablation row without the shrinkage |
-| 7 | `sensitivity` | 5 options, one at a time, at horizon 96 on 5 datasets | 78 | 2.7 h | Table 16 |
-| 8 | `efficiency` | 4 trained settings and 32 that are only timed, alone on the GPU | 4 | 0.8 h | Tables 3 and 18 |
+| 1 | `ablation --variants self_only` | **the control: the same mixer without access to another variable** | 52 | 2.3 h | what the other series are worth; Tables 2 and S9, Figure 3, left |
+| 2 | `ablation --variants no_core random_no_core` | chosen and random neighbours without the core token, which hands every variable a summary of all others | 84 | 4.6 h | Tables 2 and S9 |
+| 3 | `ablation --variants no_mixer no_pair_loss` | the shares of the mixer and of the pair loss | 104 | 4.0 h | Tables 2 and S9 |
+| 4 | `ablation`, the other parts | `global`, `no_closed_form`, `trained_closed_form`, `daily_cycle`, `no_cycle`, `mse_loss` | 312 | 19 h | Tables 2 and S9 |
+| 5 | `robustness` | `v6` and `self_only` on perturbed test windows | no training | 0.5 h | Table S13 |
+| 6 | `analysis` | `kappa`, the attention, the error by lead time of `v6`, `no_neighbours` and `self_only` | no training | 0.3 h | Tables S5, S10 and S11, Figure 3, right; the ablation row without the shrinkage |
+| 7 | `sensitivity` | 5 options, one at a time, at horizon 96 on 5 datasets | 78 | 2.7 h | Table S12 |
+| 8 | `efficiency` | 4 trained settings and 32 that are only timed, alone on the GPU | 4 | 0.8 h | Tables S14 and S15 |
 | | **All of them** | | **634** | **34 h** | |
 | 9 | `seeds` (optional) | the configuration with the seeds 2022 to 2025 | 208 | 12 h | the spread of Table 1 |
 
@@ -419,9 +419,9 @@ the validation MSE of a setting by 1.2% (standard deviation), so only means over
 **What does not have to run again:**
 
 - **The study of the lags** (`abl_f`, `abl_g`, `abl_h`, `abl_p`, `abl_q`, `abl_r` and the error by lead time of the
-  versions with them) is complete: it is the reason for the change, and Appendix F of the draft reports it. The variant
-  (s) that was still open is not needed any more.
-- **What does not depend on a trained model** is in the draft already (Table 5): the errors of the closed-form
+  versions with them) is complete: it is the reason for the change, and Section I of the supplement reports it. The
+  variant (s) that was still open is not needed any more.
+- **What does not depend on a trained model** is in the draft already (Tables 3 and S2): the errors of the closed-form
   forecaster alone under each cycle (`python scripts/cycle_check.py --dataset all --horizons all --out closed_form.tsv`),
   and the correlations and copies of the neighbours (`python scripts/neighbour_check.py --out neighbours.tsv`). Both run
   on a CPU.
@@ -674,7 +674,7 @@ Two rules handle them. Both have been defaults since 22 December 2026, when the 
 the other twelve files they change nothing, in a run on Weather or beside one. They change the training data of CloCo
 and the phase that it reads, at test time too, but no value of a test window and not the scale of the errors. The
 standard loaders, and as far as we know those of the published baselines, read the file as it is, so the paper states
-the rules and what they change (its Appendix A).
+the rules and what they change (Section A of its supplement).
 
 The GPU runs that decided were those of the version with the lags: on the four settings of Weather each rule lowered the
 validation MSE at every horizon, together by 2.88% on average, and the test MSE by 4.47%
