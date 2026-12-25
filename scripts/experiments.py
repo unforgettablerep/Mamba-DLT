@@ -6,7 +6,7 @@
     python scripts/experiments.py robustness --gpus 0                 perturbed test inputs on the trained runs (no training)
     python scripts/experiments.py analysis --gpus 0                   kappa, attention, error by lead time (no training)
     python scripts/experiments.py efficiency --gpus 0                 the cost, one job at a time on one GPU
-    python scripts/experiments.py seeds --gpus 0,1                    (optional) the configuration with four more seeds
+    python scripts/experiments.py seeds --gpus 0,1                    the configuration and three variants, two more seeds
     python scripts/experiments.py main ablation sensitivity robustness analysis efficiency --gpus 0       one after another
     python scripts/experiments.py ablation --variants no_neighbours --datasets ETTh1 PEMS08 --dry_run     only print the jobs
 
@@ -31,7 +31,7 @@ scripts/experiment_tables.py turns them into tables. Robustness and analysis loa
   the configuration, at horizon 96 on ETTh1, ETTm1, Weather, ECL and PEMS08 (--datasets), with --seeds (default 2021);
   label sens_<option>_<value>. The configuration itself is the run of main (sens_default only where main has none). A
   value that gives the configuration on a dataset (k is at most C - 1) is not run.
-- robustness (--labels, default v6 and self_only, the reference: the same network, which reads no other variable):
+- robustness (--labels, default ROBUSTNESS_LABELS: v6 and self_only, the same network, which reads no other variable):
   scripts/robustness_check.py on the trained runs of each label, every dataset: noise, missing values, sensor outages and
   clock delays at four levels each.
 - analysis: scripts/shrink_check.py (kappa 0 to 50; kappa.tsv) and scripts/attention_check.py (attention.tsv) on the runs
@@ -40,8 +40,9 @@ scripts/experiment_tables.py turns them into tables. Robustness and analysis loa
   tested) on ETTm1 96, Weather 96, ECL 336 and PEMS08 12, the settings of its efficiency runs of the baselines; and, at
   batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first 100, 200 and 400 variables and all of them,
   for the configuration (default) and three variants (global, dense, ci).
-- seeds: the configuration on every dataset and horizon with the seeds --seeds (default 2022 to 2025), label v6: the
-  spread over seeds of the main results.
+- seeds: the configuration and the variants of --labels (default SEED_LABELS: v6, no_neighbours, self_only and
+  random_neighbours) on every dataset and horizon with the seeds --seeds (default 2022 and 2023), one seed after another:
+  the spread over seeds of the main results, and of the changes that tell what the neighbours are worth.
 Labels from before 24 December 2026 (no_anchor, trained_anchor; efficiency: dltnet) are read, and accepted on the command
 line, as no_closed_form, trained_closed_form and default (src/utils/results.py FORMER).
 """
@@ -107,7 +108,8 @@ EFFICIENCY_VARIANTS = ("default", "global", "dense", "ci")
 KAPPAS = (5, 10, 15, 20, 30, 50)
 ROBUSTNESS_LABELS = (LABEL, "self_only")
 LEAD_LABELS = (LABEL, "no_neighbours", "self_only")                     # the runs whose error by lead time is measured
-SEEDS = {"sensitivity": [2021], "seeds": [2022, 2023, 2024, 2025]}
+SEED_LABELS = (LABEL, "no_neighbours", "self_only", "random_neighbours")                       # the runs of seeds
+SEEDS = {"sensitivity": [2021], "seeds": [2022, 2023]}
 DEFAULTS = vars(parse_args(["--dataset", "ETTh1"]))
 
 
@@ -206,7 +208,8 @@ class Plan:
 
     def seeds(self):
         for seed in self.o.seeds or SEEDS["seeds"]:
-            self.benchmark("seeds", LABEL, [], seed)
+            for label in self.o.labels or SEED_LABELS:
+                self.benchmark("seeds", label, ABLATION[label][0] if label != LABEL else [], seed)
 
     def sensitivity(self):
         o, h, path = self.o, SENSITIVITY_HORIZON, self.path("sensitivity")
@@ -230,7 +233,7 @@ class Plan:
     def robustness(self):
         from robustness_check import LEVELS, MODES, scored                # noqa: E402
         o, out = self.o, self.path("robustness")
-        for label in o.labels:
+        for label in o.labels or ROBUSTNESS_LABELS:
             path, runs = self.runs(label)
             done = scored(out, runs, 2021, 64)
             for ds in [d for d in ALL if any(k[0] == d for k in runs)]:
@@ -337,9 +340,9 @@ def main():
     parser.add_argument("--datasets", nargs="+", default=None, choices=ALL)
     parser.add_argument("--variants", nargs="+", type=present, default=ABLATION_ORDER, choices=list(ABLATION), help="ablation variants")
     parser.add_argument("--params", nargs="+", default=list(CORE_SWEEPS), choices=list(SWEEPS) + ["all"], help="sensitivity options")
-    parser.add_argument("--seeds", type=int, nargs="+", default=None, help="sensitivity: 2021; seeds: 2022 2023 2024 2025")
-    parser.add_argument("--labels", nargs="+", type=present, default=list(ROBUSTNESS_LABELS), choices=[LABEL] + list(ABLATION),
-                        help="robustness: the trained runs")
+    parser.add_argument("--seeds", type=int, nargs="+", default=None, help="sensitivity: 2021; seeds: 2022 2023")
+    parser.add_argument("--labels", nargs="+", type=present, default=None, choices=[LABEL] + list(ABLATION),
+                        help="robustness: the trained runs ({}); seeds: what to train ({})".format(" ".join(ROBUSTNESS_LABELS), " ".join(SEED_LABELS)))
     parser.add_argument("--out_dir", default="", help="folder of the result files (default: results/{} of the repository)".format(LABEL))
     parser.add_argument("--extra", default="", help="more options of run.py for every training job, e.g. \"--train_epochs 1\" (tests)")
     parser.add_argument("--dry_run", action="store_true", help="print the jobs, run none")

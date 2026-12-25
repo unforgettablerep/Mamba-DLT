@@ -7,7 +7,7 @@
     python scripts/experiment_tables.py attention      the attention of the mixer per dataset
     python scripts/experiment_tables.py leads          the variants against the configuration by lead time
     python scripts/experiment_tables.py efficiency     the cost beside the baselines of the paperlib framework; the scaling
-    python scripts/experiment_tables.py seeds          the spread of the main results over seeds
+    python scripts/experiment_tables.py seeds          the spread over seeds: of the main results, and of the changes of the variants
 
 The files are those that scripts/experiments.py writes (--dir, by default results/v6); scripts/results_table.py and
 scripts/compare_latest.py give the main results themselves. A test MSE per dataset is the mean over its horizons, as in
@@ -29,7 +29,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from experiments import (ABLATION, ALL, CHOICE, DEFAULTS, EFFICIENCY_PROTOCOL, EFFICIENCY_SCALING, EFFICIENCY_VARIANTS, LABEL,  # noqa: E402
-                         SENSITIVITY_DATASETS, SENSITIVITY_HORIZON, SWEEPS, horizons, n_vars, sweep_label, value_label)
+                         SEED_LABELS, SENSITIVITY_DATASETS, SENSITIVITY_HORIZON, SWEEPS, horizons, n_vars, sweep_label, value_label)
 from src.utils.results import present, read_rows, same_run  # noqa: E402
 
 DASH = "—"
@@ -329,17 +329,22 @@ def efficiency(o):
         print()
 
 
+def seed_runs(o, label):
+    """{seed: {(dataset, pred_len): its last row}} of a label: seed 2021 from main.tsv or ablation.tsv, the others from seeds.tsv"""
+    out = defaultdict(dict)
+    for name in ("main.tsv" if label == LABEL else "ablation.tsv", "seeds.tsv"):
+        for (d, h, s), r in last_rows(os.path.join(o.dir, name), ("dataset", "pred_len", "seed"), lambda r: r["des"] == label).items():
+            out[s][(d, int(h))] = r
+    return out
+
+
 def seeds(o):
-    per = defaultdict(dict)                                                # dataset: {seed: mean test MSE}
-    for name in ("main.tsv", "seeds.tsv"):
-        by_seed = defaultdict(dict)
-        for (d, h, s), r in last_rows(os.path.join(o.dir, name), ("dataset", "pred_len", "seed"), lambda r: r["des"] == LABEL).items():
-            by_seed[s][(d, int(h))] = r
-        for s, rs in by_seed.items():
-            for d in ALL:
-                m = dataset_mse(rs, d)
-                if m is not None:
-                    per[d][s] = m
+    base, per = seed_runs(o, LABEL), defaultdict(dict)                     # per: dataset: {seed: mean test MSE}
+    for s, rs in base.items():
+        for d in ALL:
+            m = dataset_mse(rs, d)
+            if m is not None:
+                per[d][s] = m
     out = []
     for d in ALL:
         if per[d]:
@@ -348,6 +353,24 @@ def seeds(o):
                         f4(min(vals)), f4(max(vals))])
     print("Test MSE per dataset (mean over its horizons) over the seeds of {}.\n".format(LABEL))
     print(table(["Dataset", "Seeds", "Mean", "Std", "Min", "Max"], out, ["---", "---"] + ["---:"] * 4))
+
+    rows, used = [], sorted(base)
+    for label in o.labels or SEED_LABELS[1:]:
+        var = seed_runs(o, label)
+        for key, split in (("val_mse", "validation"), ("mse", "test")):
+            for name, datasets in (("all", ALL), ("C ≤ 8", [d for d in ALL if n_vars(d) <= 8]), ("C ≥ 21", [d for d in ALL if n_vars(d) > 8])):
+                change = {s: {k: x for k, x in relative(var[s], base[s], key).items() if k[0] in datasets} for s in used if s in var}
+                cells = {s: mean(list(c.values())) for s, c in change.items() if c}
+                if not cells:
+                    continue
+                over = {k: mean([c[k] for c in change.values() if k in c]) for k in set().union(*change.values())}
+                se = standard_error(over)
+                rows.append([label, split, name] + [pct(cells[s]) if s in cells else DASH for s in used]
+                            + [pct(mean(list(over.values()))) + ("" if se is None else " ± {:.2f}".format(se))])
+    if rows:
+        print("\nThe mean relative change of the MSE against {} with the same seed (positive: worse), and its mean over the seeds ± the "
+              "standard error over the datasets.\n".format(LABEL))
+        print(table(["Variant", "Split", "Datasets"] + ["seed " + s for s in used] + ["Mean"], rows, ["---"] * 3 + ["---:"] * (len(used) + 1)))
 
 
 def kappa(o):
@@ -419,7 +442,7 @@ def main():
     parser = argparse.ArgumentParser(description="Markdown tables of the experiments of scripts/experiments.py")
     parser.add_argument("table", choices=["ablation", "sensitivity", "robustness", "kappa", "attention", "leads", "efficiency", "seeds"])
     parser.add_argument("--dir", default=os.path.join(ROOT, "results", LABEL), help="folder of the result files (scripts/experiments.py --out_dir)")
-    parser.add_argument("--labels", nargs="+", type=present, default=None, help="robustness, leads: these labels only")
+    parser.add_argument("--labels", nargs="+", type=present, default=None, help="robustness, leads, seeds: these labels only")
     parser.add_argument("--baselines", default="", help="efficiency: output/efficiency/results_by_dataset of the paperlib framework")
     parser.add_argument("--without", nargs="+", default=[], choices=ALL, help="datasets left out of the tables and their means")
     o = parser.parse_args()
