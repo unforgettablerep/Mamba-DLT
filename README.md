@@ -12,12 +12,12 @@ The training loss also compares the errors of every variable with those of its n
 zero, so training starts from the closed-form forecaster, and at long lead times they are shrunk toward it, the more the
 fewer horizons the training split holds.
 
-**Status (25 December 2026).** This version is without the lags between the variables, in which the ablation of the last
-one found no gain ([Why the lags were removed](#why-the-lags-were-removed)). Its GPU runs are done but for two variants
-and the repeats with other seeds: the [results](#results) and [what the runs decided](#what-the-runs-decided). The model
-needs both its closed form and its corrections, and the choice of the neighbours hardly matters. What the other
-variables are worth is still open: the control for it, `self_only`, has not run. [What has to run
-next](#what-has-to-run-next) has the commands and the GPU time. The results of the versions with the lags are in
+**Status (26 December 2026).** This version is without the lags between the variables, in which the ablation of the last
+one found no gain ([Why the lags were removed](#why-the-lags-were-removed)). Its GPU runs are done but for the repeats
+with two more seeds ([What has to run next](#what-has-to-run-next)): the [results](#results) and [what the runs
+decided](#what-the-runs-decided). The model needs both its closed form and its corrections. On the datasets with at
+least 21 variables, reading other variables lowers the MSE by about 3%, a third of what removing the whole neighbour
+mixer suggests, and which variables are read hardly matters. The results of the versions with the lags are in
 [HISTORY.md](HISTORY.md), and their last code is commit `a568238`.
 
 This repository holds the model and its full training pipeline on the standard benchmarks: ETT, Weather, ECL, Traffic,
@@ -186,7 +186,7 @@ Each cell gives MSE / MAE (device: cuda, --dn_backbone mixer --dn_cycle 1 (a wee
 | PEMS08 | 0.068 / 0.157 | 0.085 / 0.173 | 0.115 / 0.195 | 0.170 / 0.221 | 0.109 / 0.187 |
 <!-- /results -->
 
-The runs are in `results.zip` (`unzip results.zip` puts them into `results/v6/` of a fresh clone).
+The runs are in `v6.zip` (`unzip v6.zip -d results` puts them into `results/v6/` of a fresh clone).
 
 **Beside the closed-form forecaster and the version with the lags.** The closed-form forecaster alone is what training
 starts from (`python scripts/cycle_check.py --dataset all --horizons all`: no training, on the CPU). `abl_f` is the
@@ -323,19 +323,23 @@ models (zero-shot), and its efficiency protocol, whose records of eleven baselin
 
 ### What the runs decided
 
-The uploads of 24 and 25 December 2026 (code b428614, RTX 4090, seed 2021) hold the configuration, 13 trained variants
-and all the other experiments: 766 training runs, 49 hours on the GPU. The mean change of the validation MSE against
-`v6` decides, by rules that were written here before the runs. Mean ± its standard error over the datasets, positive:
-worse than the configuration (`python scripts/experiment_tables.py ablation`):
+The uploads of 24 to 26 December 2026 (RTX 4090, seed 2021) hold the configuration, its 15 trained variants and all the
+other experiments: 850 training runs, 53 hours on the GPU. `self_only` and `random_no_core` ran with commit e2667de, all
+others with b428614. The two train the configuration alike: the code differs in names and in the option `self`, and one
+epoch on the CPU gave the same errors to eight digits (Exchange 96, PEMS08 12). The mean change of the validation MSE
+against `v6` decides, by rules that were written here before the runs. Mean ± its standard error over the datasets,
+positive: worse than the configuration (`python scripts/experiment_tables.py ablation`):
 
 | Variant | Validation, all | Validation, C ≤ 8 | Validation, C ≥ 21 | Test, all | Test, C ≥ 21 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `no_neighbours` | +5.44% ± 1.23 | +1.35% ± 0.77 | +8.00% ± 1.24 | +6.15% ± 1.40 | +9.25% ± 1.31 |
 | `no_mixer` | +5.46% ± 1.18 | +1.52% ± 0.98 | +7.92% ± 1.12 | +6.13% ± 1.53 | +9.82% ± 1.18 |
 | `no_pair_loss` | +0.81% ± 0.27 | +0.06% ± 0.41 | +1.27% ± 0.26 | +0.92% ± 0.32 | +1.00% ± 0.42 |
+| `self_only` | +2.25% ± 0.58 | +0.89% ± 0.86 | +3.10% ± 0.64 | +1.92% ± 0.60 | +2.89% ± 0.80 |
 | `core_only` | +0.65% ± 0.24 | +0.13% ± 0.18 | +0.98% ± 0.34 | +0.36% ± 0.31 | +0.33% ± 0.41 |
 | `no_core` | +0.39% ± 0.21 | +0.04% ± 0.05 | +0.61% ± 0.32 | +0.46% ± 0.31 | +0.61% ± 0.49 |
 | `random_neighbours` | | | +0.81% ± 0.40 | | -0.01% ± 0.55 |
+| `random_no_core` | | | +0.95% ± 0.40 | | -0.23% ± 0.85 |
 | `diff_neighbours` | | | +0.32% ± 0.20 | | +0.03% ± 0.28 |
 | `global` | +0.42% ± 0.19 | +0.42% ± 0.37 | +0.42% ± 0.23 | +0.43% ± 0.29 | +0.47% ± 0.37 |
 | `no_closed_form` | +8.48% ± 2.96 | -0.38% ± 1.55 | +14.02% ± 3.49 | +9.76% ± 3.04 | +13.50% ± 4.42 |
@@ -349,14 +353,20 @@ worse than the configuration (`python scripts/experiment_tables.py ablation`):
   version (`abl_f`: -0.19% ± 0.30).
 - **Closed form and corrections need each other.** The closed-form forecaster alone has a 10.1% higher test MSE than the
   model, and the model without it, its cycle and linear map learned from scratch, a 9.8% higher one (PEMS: 21% to 30%).
+- **Other variables help where there are many.** `self_only` is the same mixer in which every variable reads itself
+  only. The rule for it: the access to the other variables helps if `self_only` is worse than `v6` by more than two
+  standard errors on the datasets with C ≥ 21. It is worse by 4.8 of them on validation and in 31 of the 32 settings. By
+  dataset the test MSE rises by 1.8% (Solar) to 6.2% (PEMS03), but falls by 1.6% on Weather; on PEMS it is 4.4% ± 0.6,
+  on ETT and Exchange 0.4% ± 0.3.
+- **Two thirds of what the mixer brings is its network.** `no_neighbours` loses 9.2%, `self_only` 2.9%. The difference
+  is the network of the mixer: 0.87 of the 0.92 million trained weights at 96 steps, with two blocks and the periodic
+  query, which the MLP does not have. The paper gives 2.9%, not 9.2%, as the worth of the other variables. By MAE it is
+  less: 1.3% ± 0.8 of 6.5% ± 0.8.
 - **The choice of the neighbours hardly matters.** Random ones, or the core token alone, cost up to 1% on validation and
-  nothing measurable on test. By the rule set before, the paper may claim the mixing of the variables, but not the choice
-  of the neighbours. An attention over all variables on top adds nothing.
-- **What the mixing is worth is open.** `no_neighbours` is clearly worse, but it takes away more than the other
-  variables: the whole mixer, 0.87 of the 0.92 million trained weights at 96 steps, with its attention blocks and the
-  periodic query, which the MLP does not have. Its change is an upper bound of what the access to the other variables
-  brings. The control is `self_only` (`--dn_attend self`), the same mixer in which every variable reads itself only. It
-  has not run: the GPU machine was still at commit b428614, whose launcher does not know it, nor `random_no_core`.
+  nothing measurable on test. The core token does not hide the choice: without it, random neighbours (`random_no_core`)
+  are level with the selected ones (`no_core`) as well, by +0.3% ± 0.4 on validation and -0.8% ± 0.7 on test. By the
+  rule set before, the paper claims the mixing of the variables, but not the choice of the neighbours. An attention over
+  all variables on top adds nothing.
 - **The shrinkage by lead time has no support on this version.** `kappa` 15 raises the validation MSE by 0.16% ± 0.16
   against 0, all of it from Exchange (+1.97%; without it +0.01%), and lowers the test MSE by 0.37% ± 0.18, most on ECL
   (-6.1%) and ETTh1 (-4.7%) at 720 steps. By the rule it would not enter today. The difference is about one standard
@@ -373,84 +383,35 @@ their tables):
 
 | Experiment | Outcome |
 | --- | --- |
-| `leads` | The test MSE of `no_neighbours` is 3.5% higher at the first step and 14.8% at the steps 25 to 48 (C ≥ 21), 4% beyond step 96. |
+| `leads` | C ≥ 21: the test MSE of `no_neighbours` is 3.5% higher at the first step and 14.8% at the steps 25 to 48, that of `self_only` 1.6% at the first step, 3.1% to 4.6% up to step 96 and at most 2.0% beyond. On PEMS the gain from the other variables grows from 2% to 6%; on Solar it is 21% to 23% at the steps 4 to 12 (9% to 11% on validation) and below 4% after step 24. |
 | `attention` | On the datasets with C ≥ 21, 47% on the eight neighbours, 41% on the core token, 12% on the variable itself; the closest neighbour gets as much as the last one. |
 | `sensitivity` | At a look-back of 96 no value lowers the validation MSE by more than 0.43% (learning rate 0.001). A look-back of 336 lowers it by 3.7%. |
-| `robustness` | The lead over `no_neighbours`, 5.5% on clean windows, holds under noise, is 4.0% with half of the values missing, and is gone with clocks up to 8 steps late. |
+| `robustness` | The lead over `self_only`, 1.8% on clean windows, holds under noise. It is 0.2% with half of the values missing, and gone with a tenth of the variables failed or clocks up to 4 steps late. |
 | `efficiency` | PEMS07, 883 variables, batch 32: 39 ms and 2.3 GB per training step; 56 ms with the attention over all variables, 8 ms without the neighbours; with all variables as neighbours 24 GB do not suffice for 400. |
-
-**A first look at `self_only` on the CPU:** seven settings, trained with every option of the configuration
-(`--device cpu --val_steps 200`, a quarter of the validations), beside the GPU runs of the other variants. The two
-machines agree: `no_neighbours` ends at a validation MSE of 0.4060 on the CPU and of 0.4059 on the GPU (Weather, 96
-steps). The changes of the validation / test MSE against `v6`:
-
-| Setting | `no_neighbours` (GPU) | `self_only` (CPU) | `core_only` (GPU) |
-| --- | ---: | ---: | ---: |
-| ETTh1 96 | +1.1% / -0.1% | -0.3% / +0.4% | -0.3% / -0.2% |
-| ETTm1 96 | +4.2% / +4.7% | +1.3% / +1.3% | +0.0% / +0.6% |
-| ETTm1 720 | +3.2% / +2.5% | +1.0% / +0.1% | +0.0% / +2.5% |
-| Exchange 96 | +2.8% / -0.6% | +3.3% / +0.1% | +0.2% / +1.5% |
-| Weather 96 | +7.2% / +17.1% | +0.6% / -0.3% | -0.6% / -0.9% |
-| Weather 336 | +4.9% / +6.3% | +1.6% / -1.3% | -0.1% / -2.7% |
-| PEMS08 12 | +6.4% / +6.2% | +4.4% / +4.0% | +1.0% / +0.4% |
-
-On Weather and ETTm1 most of what `no_neighbours` loses is the mixer's network: without access to another variable the
-mixer stays within 1.6% of the configuration on validation and within 1.3% on test. On PEMS08, and on the validation
-split of Exchange, most of it is the access. Seven settings with one seed are an indication, not a result, so the draft
-does not use them; the GPU runs decide. (The run on PEMS08 was stopped at epoch 14 of at most 20; its validation MSE had
-moved by 0.1% since epoch 8. The others stopped by themselves.)
 
 ### What has to run next
 
-Two variants, the scores that need them, and two more seeds. The GPU times are those of the runs above, one job at a
-time on the RTX 4090.
-
-| | `experiments.py` | What runs | Runs | GPU time | In the paper |
-| ---: | --- | --- | ---: | ---: | --- |
-| 1 | `ablation` | **`self_only`, the control: the same mixer without access to another variable** | 52 | 2.3 h | what the other series are worth; Tables 2 and S9 |
-| 2 | `ablation` | `random_no_core`: random neighbours without the core token, which hands every variable a summary of all others | 32 | 2.1 h | whether the choice of the neighbours matters; Tables 2 and S9 |
-| 3 | `robustness`, `analysis` | `self_only` on perturbed windows and by lead time | no training | 0.4 h | the reference of Figure 3 (right) and of Tables S10 and S13 |
-| 4 | `seeds` | `v6`, `no_neighbours`, `self_only` and `random_neighbours` with the seeds 2022 and 2023 | 376 | 17 h | the spread of Table 1; whether the changes below 1% in Table 2 hold |
-
-**First update the code.** `git pull` stops when `results.zip` was packed again in the clone, because the repository has
-a file of that name; the runs then use the old launcher without a warning. So move the packed file away, and look at the
-plan before the runs:
-
-```bash
-mv results.zip ../results_uploaded.zip        # only if it is there; it is uploaded already
-git pull
-python scripts/experiments.py ablation robustness analysis --dry_run | grep "jobs on"
-#   ablation: 84 jobs, robustness: 13 jobs, analysis: 1 jobs      other numbers: the code or results/v6/ is not the present one
-```
-
-**Rows 1 to 3** (4.8 h). The launcher leaves out what is in `results/v6/` already:
-
-```bash
-python scripts/experiments.py ablation robustness analysis --gpus 0
-python scripts/experiment_tables.py ablation                 # self_only against the configuration
-```
-
-- **`self_only` clearly worse than `v6`** (by more than two standard errors, on the datasets with C ≥ 21): the access to
-  the other variables helps, and this change is the number that the paper gives for it.
-- **`self_only` level with `v6`:** the gain of the mixer comes from its network, and the paper cannot claim anything for
-  the neighbours. The method then has to change before row 4 runs, because its seeds describe the configuration.
-
-**Row 4** (17 h) comes after that decision. It finishes one seed for all four labels before the next, so one seed alone
-is of use too (`--seeds 2022`). No timing is read from these runs, so two at a time on the card (`--para 2`) are fine:
+Only the repeats with two more seeds: `v6`, `no_neighbours`, `self_only` and `random_neighbours` with the seeds 2022 and
+2023. That makes 376 runs, about 17 hours on the RTX 4090 (8.3 per seed), one job at a time.
 
 ```bash
 python scripts/experiments.py seeds --gpus 0
 python scripts/experiment_tables.py seeds
 ```
 
-Why more seeds: three of the six lowest MSEs of Table 1 lead by only 0.6% (ECL), 1.2% (ETTm1) and 1.3% (Exchange), and
-two runs of an old version with the same seed differed by 2.0% per setting on average. The variants that change what the
-mixer reads are within 1% of the configuration. One setting says little: with the lags, the same neighbours in another
-order (random ones on ETT and Exchange) changed the validation MSE of a setting by 1.2% (standard deviation), so only
-means over many settings count.
+- **The code of the last runs is enough** (commit e2667de): no `git pull` is needed. If you update the clone anyway,
+  move `results.zip` and `v6.zip` out of it first: the repository has files of these names, and `git pull` stops when
+  they differ from those in the clone.
+- **One seed is of use too** (`--seeds 2022`): the launcher finishes one seed for all four labels before the next. No
+  timing is read from these runs, so two at a time on the card (`--para 2`) are fine. If it is stopped, the same command
+  resumes it.
+- **Then upload** the folder `results/v6/`.
 
-Upload the folder `results/v6/` after rows 1 to 3 and after row 4. Robustness and analysis read the checkpoints of
-`main` and of the ablation, so they run on the machine that trained them.
+Why more seeds: three of the six lowest MSEs of Table 1 lead by only 0.6% (ECL), 1.2% (ETTm1) and 1.3% (Exchange), and
+two runs of an old version with the same seed differed by 2.0% per setting on average. The 2.9% of the other variables
+rest on one seed, and the variants that only change what the mixer reads are within 1% of the configuration. One setting
+says little: with the lags, the same neighbours in another order (random ones on ETT and Exchange) changed the
+validation MSE of a setting by 1.2% (standard deviation), so only means over many settings count.
 
 **Useful, not necessary:**
 
@@ -462,8 +423,8 @@ Upload the folder `results/v6/` after rows 1 to 3 and after row 4. Robustness an
 
 **What does not have to run again:**
 
-- **The 13 other variants, the sensitivity, the efficiency, `kappa` and the attention,** and the robustness and lead
-  times of `v6` and `no_neighbours`: complete, seed 2021.
+- **The main results, the 15 variants, the sensitivity, the efficiency, the robustness, `kappa`, the attention and the
+  lead times:** complete, seed 2021.
 - **The study of the lags** (`abl_f`, `abl_g`, `abl_h`, `abl_p`, `abl_q`, `abl_r` and the error by lead time of the
   versions with them) is complete: it is the reason for the change, and Section I of the supplement reports it.
 - **What does not depend on a trained model** is in the draft already (Tables 3 and S2): the errors of the closed-form
@@ -528,8 +489,8 @@ others test the parts that the model takes from elsewhere.
 The mixer reads from two sources, the neighbours and the core token, and the neighbours are chosen, random or none. All
 six combinations are runs of the same network: `self_only` (none, no core token), `core_only` (none), `random_no_core`,
 `random_neighbours`, `no_core` and the configuration itself. The core token takes 37% to 54% of the attention on ECL,
-Traffic, Solar and PEMS, so it may hide what the choice of the neighbours is worth: compare `no_core` with
-`random_no_core`.
+Traffic, Solar and PEMS, so it could hide what the choice of the neighbours is worth: `no_core` against
+`random_no_core` shows that it does not.
 
 `python scripts/experiment_tables.py ablation` gives the test MSE per dataset and, against `v6`, the mean relative
 change of the validation and of the test MSE over the settings both have, with its standard error over the datasets.
@@ -563,7 +524,7 @@ against the configuration; the configuration stays as it is, chosen before on va
 No training (`scripts/robustness_check.py`): the checkpoints of the runs of a label forecast every test window from its
 clean look-back window and from the window perturbed, at four levels of each perturbation. The targets stay clean, and
 the errors are measured on the standardised scale, as in training. The reference for `v6` is `self_only`, the same network
-without access to another variable; until its runs are there, it is `no_neighbours`.
+without access to another variable.
 
 | Perturbation | Levels | What happens to the look-back window |
 | --- | --- | --- |
@@ -837,11 +798,12 @@ loss = forecast_loss(y, target, 0.8) + 0.5 * pair_loss(y, target, model.idx)
 | `src/utils/losses.py` | the forecast loss (FreDF's; the MSE with `--freq_loss 0`) and the pair loss |
 | `src/configs/` | the options of `run.py`: those of the model in `custom_CloCo.py`, the others in `common.py` |
 | `HISTORY.md` | the versions with the lags: their results, tests and decisions |
-| `results/v6/` | where the runs of this version are written; those of 24 and 25 December 2026 are in `results.zip` |
+| `results/v6/` | where the runs of this version are written; those of 24 to 26 December 2026 are in `v6.zip` |
 | `results_gpu.tsv`, `results_gpu_v3.tsv`, `results_gpu_v3b.tsv` | GPU runs of the first and of the third version; of the third again (`v3`) and with FreDF's loss (`fredf`) |
 | `results_gpu_v4.tsv` | GPU runs of the last configuration with the lags (`v4`; on Weather its last rows are those of `clock`), the daily cycle (`day`), all variables (`global`) and Weather under the data rules (`sentinel`: the first, `clock`: both); of a setting the last row counts |
 | `results_gpu_v5.tsv` | GPU runs of the other variants of its ablation (`abl_<letter>`), 52 settings each; of a setting the last row counts |
-| `results.zip` | the results of this version (`results/v6/`, 25 December 2026); in `results/`, the other results of the version with the lags: the curve of `kappa`, the attention, the error by lead time, the sensitivity, the robustness and the efficiency (23 December 2026) |
+| `v6.zip` | the results of this version (`v6/`, 26 December 2026): seed 2021 is complete |
+| `results.zip` | the results of this version as of 25 December 2026 (`results/v6/`, without `self_only` and `random_no_core`); in `results/`, the other results of the version with the lags: the curve of `kappa`, the attention, the error by lead time, the sensitivity, the robustness and the efficiency (23 December 2026) |
 | `results/results.tsv` | CPU runs of the first version |
 
 ## Notes
