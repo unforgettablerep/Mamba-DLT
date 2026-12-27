@@ -335,6 +335,28 @@ neighbours are copies on PEMS08, 20% on PEMS07, 6% on PEMS03 and PEMS04 and 1% o
 (`python scripts/neighbour_check.py`). Leaving them out was no better in the closed-form check (+0.12 points on PEMS08,
 within 0.01 points on the others), so the rule stays the simple one.
 
+**Sensors that repeat one week.** Many of these copies were filled in, not measured: 156 of the 883 sensors of PEMS07, 26
+of the 170 of PEMS08, 22 of the 307 of PEMS04 and 4 of the 358 of PEMS03 have the same values in every week of their
+file. Over a part of the file there are more: at every step of the test split, 177, 34, 27 and 21 sensors have the value
+of one week before (`scripts/measured_sensors.py` counts these), and in the training split, 166, 29, 22 and 17 keep less
+than 2% of their standard deviation without the weekly cycle (`scripts/neighbour_check.py` counts these). They say nothing
+about the traffic of the moment, but they matter twice:
+
+- **For the comparison with other models.** The shrunk weekly cycle forecasts those that repeat over the whole file
+  without any error. Without a weekly cycle, this is hard: 24 steps ahead, the closed form with a daily cycle has an MSE
+  of 0.03 to 0.04 on them, and iTransformer, trained on a CPU with the options of its official script, 0.036 on PEMS08.
+  So the leads of CloCo on PEMS04, PEMS07 and PEMS08, 2.5% to 5.9% below the lowest published MSE, may come from these
+  sensors, partly or altogether. The errors on the measured sensors, of CloCo and of GTR, would show it: the first
+  experiment of [What can still run](#what-can-still-run). What the other series contribute does not depend on these
+  sensors: the control has the same cycle.
+- **For the neighbours.** The shrunk cycle leaves a small remainder of them that is free of noise, and normalised it
+  correlates with many windows: they are 61% of the neighbours of the other sensors on PEMS08, 3% on PEMS07, 2% on PEMS04
+  and 1% on PEMS03. In a closed-form check like the one above, scored on the measured sensors, leaving them out lowers the
+  validation MSE of PEMS08 by 0.3 points and changes the other three by less than 0.1 points. No model was trained
+  without them. The result on random neighbours does not come from them: without PEMS08, random neighbours are 0.5% ± 0.3
+  worse on validation and 0.2% ± 0.4 better on test, against 0.5% ± 0.3 worse and 0.0% ± 0.4 on all eight datasets; on
+  PEMS08 itself they are 1.6% worse on test, the most of the eight.
+
 ## The experiments of the paper
 
 `scripts/experiments.py` runs the experiments of the paper as lists of jobs on a pool of GPUs, and
@@ -425,8 +447,7 @@ seed 2021 for the others.
   2018, and 2% to 49% lower ones on 14 of the 18 days
   (`python scripts/cycle_check.py --dataset PEMS03 --pred_len 12 --by_day 2018-09-01`).
 
-The experiments without a variant (`python scripts/experiment_tables.py <name>`; Section H of the paper's supplement has
-their tables):
+The experiments without a variant (`python scripts/experiment_tables.py <name>`):
 
 | Experiment | Outcome |
 | --- | --- |
@@ -438,23 +459,61 @@ their tables):
 
 ### What can still run
 
-The paper needs no further run. Three cells of its Table 3 are open, the MAE without the lead-time shrinkage, which
-`scripts/shrink_check.py` did not record before 27 December 2026. They take no training: the script scores the
-checkpoints of `v6` with seed 2021 again, so it has to run where they are. Only this file has to be new; the first line
-fetches it and leaves the rest of the clone as it is:
+The paper is complete without these runs, but the first three would improve it, and they need the machine that has the
+checkpoints of `v6` and `self_only`. The model has not changed since the runs, only `scripts/` has; the first line
+fetches that folder and leaves the rest of the clone as it is:
 
 ```bash
-git fetch origin main && git checkout FETCH_HEAD -- scripts/shrink_check.py
+git fetch origin main && git checkout FETCH_HEAD -- scripts
+```
+
+**1. The errors on the measured sensors of PEMS, of CloCo and of GTR.** The leads of CloCo on PEMS04, PEMS07 and PEMS08
+may come from sensors that were filled in, not measured ([What the runs decided](#what-the-runs-decided), at its end);
+this experiment shows whether CloCo also leads on the measured ones. Of the models in the paper's Table 1, GTR has the
+lowest published MSE on PEMS03, PEMS04 and PEMS07. Its official code trains and tests as it is, and
+`scripts/record_run.py` only writes its test errors by sensor to a file (16 trainings, whose time has not been measured).
+The commands expect both clones side by side and the PEMS files under `Mamba-DLT/data/PEMS/`:
+
+```bash
+cd .. && git clone https://github.com/macovaseas/GTR && cd GTR
+mkdir -p dataset && cp ../Mamba-DLT/data/PEMS/PEMS0*.npz dataset/
+for d in 04 07 08 03; do
+  sed 's#-u run.py#-u ../Mamba-DLT/scripts/record_run.py --name GTR --out ../Mamba-DLT/checkpoints/official --forecasts 24 run.py#' scripts/GTR/pems$d.sh | bash
+done
+cd ../Mamba-DLT
+python scripts/measured_sensors.py --device cuda --others checkpoints/official --out results/v6/measured.tsv
+```
+
+The last command scores 96 checkpoints of ours (`v6` and `self_only`, four datasets, four horizons, three seeds) without
+training and also works without the files of GTR. On PEMS08 the lowest published MSE is that of OLinear. Its official
+code (jackyue1994/OLinear) can be recorded in the same way with its `scripts/OLinear/PEMS08_orthoLinear.sh`, but it needs
+the matrix files of its data download and a pandas before 3.0.
+
+**2. The figure of real forecasts from the runs of the tables.** So far it comes from runs on a CPU
+([Real forecasts](#real-forecasts)). With the forecasts of GTR from the first experiment:
+
+```bash
+python scripts/forecast_curves.py --device cuda --dataset PEMS04 --pred_len 24 --other GTR=checkpoints/official/GTR_PEMS04_24_s2024.npy --out results/v6/curves.tsv
+```
+
+**3. Three open cells of the paper's Table 3,** the MAE without the lead-time shrinkage, which `scripts/shrink_check.py`
+did not record before 27 December 2026. No training: the script scores the checkpoints of `v6` with seed 2021 again.
+
+```bash
 python scripts/shrink_check.py --file results/v6/main.tsv --des v6 --kappa 15 --out results/v6/kappa_mae.tsv --device cuda
 ```
 
-Then upload `results/v6/kappa_mae.tsv`. It goes to `tables/src/v6/` of the paper, whose table script fills in the cells.
+Then upload `results/v6/measured.tsv`, `results/v6/curves.tsv` and `results/v6/kappa_mae.tsv`. The recorded files of the
+other models, in `checkpoints/official/`, are large and stay on the machine.
 
 **Useful, not necessary:**
 
-- **The baselines on the same GPU.** The paper copies the errors of the baselines from their papers and times none of
-  them. Two or three of them trained on the RTX 4090 under one protocol would make the comparison of Table 1 and the
-  cost comparable; the paperlib framework has the scripts ([Efficiency](#efficiency)).
+- **More seeds for the other variants** of the paper's Table 3, which have one: 52 runs, about 2.7 hours on an RTX 4090,
+  per variant and seed, for example `python scripts/experiments.py seeds --labels no_closed_form --gpus 0`.
+- **The baselines on the same GPU.** The paper copies the errors of Table 1 from the papers of the baselines. Its look-back
+  figure and its cost table take four baselines from the records of the paperlib framework, timed on an RTX 4090 D, a
+  slightly slower card than the RTX 4090 that timed CloCo. Timed again on the RTX 4090, they would make the times
+  comparable; the framework has the scripts ([Efficiency](#efficiency)).
 - **A look-back of 336 steps on every dataset,** where the sensitivity shows 3.7% on validation at 96 steps.
 - **A dataset that no decision has seen.** The test periods used so far are development data.
 
@@ -464,11 +523,10 @@ Then upload `results/v6/kappa_mae.tsv`. It goes to `tables/src/v6/` of the paper
   lead times:** complete, seed 2021.
 - **The seeds 2022 and 2023** of `v6`, `no_neighbours`, `self_only` and `random_neighbours`: complete.
 - **The study of the lags** (`abl_f`, `abl_g`, `abl_h`, `abl_p`, `abl_q`, `abl_r` and the error by lead time of the
-  versions with them) is complete: it is the reason for the change, and Section I of the supplement reports it.
-- **What does not depend on a trained model** is in the draft already (Tables 2 and S2): the errors of the closed-form
-  forecaster alone under each cycle (`python scripts/cycle_check.py --dataset all --horizons all --out closed_form.tsv`),
-  and the correlations and copies of the neighbours (`python scripts/neighbour_check.py --out neighbours.tsv`). Both run
-  on a CPU.
+  versions with them) is complete: it is the reason for the change.
+- **What does not depend on a trained model:** the errors of the closed-form forecaster alone under each cycle (`python
+  scripts/cycle_check.py --dataset all --horizons all --out closed_form.tsv`), and the correlations and copies of the
+  neighbours (`python scripts/neighbour_check.py --out neighbours.tsv`). Both run on a CPU.
 - **The published results** of the other models.
 
 ### The launcher
@@ -610,6 +668,23 @@ neighbours help. `seeds` trains the configuration and the three variants that te
 (`no_neighbours`, `self_only`, `random_neighbours`) with the seeds 2022 and 2023: the spread of the main results over
 seeds, and that of the changes against the configuration with the same seed. A seed draws other random neighbours too.
 
+### Real forecasts
+
+`scripts/forecast_curves.py` writes the curves of the paper's figure of real forecasts: the truth, the forecasts of the
+model and of the control `self_only`, and those of other models from arrays, on test windows that a rule picks and not
+the eye. It orders all pairs of a test window and a variable by the gain of the model, the MSE of the control minus its
+own, and takes the pairs at two quantiles (`--quantiles`, default 0.99 and 0.01) and the one on which the MSE of every
+model is nearest to its average. It needs the checkpoints of both runs and prints the test errors beside those of the
+result rows:
+
+```bash
+python scripts/forecast_curves.py --dataset PEMS04 --pred_len 24 --out results/v6/curves.tsv
+python scripts/forecast_curves.py --dataset PEMS04 --pred_len 24 --other GTR=FILE.npy --out results/v6/curves.tsv
+```
+
+`FILE.npy` holds the standardised forecasts `[windows, H, C]` of all test windows in their order: those of an official
+implementation through `scripts/record_run.py --forecasts 24`, or those of the paperlib framework with `--save_preds`.
+
 ## Normalisation
 
 Without a window normalisation, a linear map can pull the level of a window back toward the cycle. With RevIN it carries
@@ -716,7 +791,7 @@ Two rules handle them. Both have been defaults since 22 December 2026, when the 
 the other twelve files they change nothing, in a run on Weather or beside one. They change the training data of CloCo
 and the phase that it reads, at test time too, but no value of a test window and not the scale of the errors. The
 standard loaders, and as far as we know those of the published baselines, read the file as it is, so the paper states
-the rules and what they change (Section A of its supplement).
+both rules (Section 4.1).
 
 The GPU runs that decided were those of the version with the lags: on the four settings of Weather each rule lowered the
 validation MSE at every horizon, together by 2.88% on average, and the test MSE by 4.47%
@@ -819,6 +894,9 @@ loss = forecast_loss(y, target, 0.8) + 0.5 * pair_loss(y, target, model.idx)
 | `scripts/shrink_check.py` | the weights of `--dn_shrink` on finished runs, for several `kappa`, without training again |
 | `scripts/attention_check.py` | the attention of the mixer on the variable itself, the core token and every neighbour, on finished runs |
 | `scripts/lead_check.py` | the error of finished runs by lead time |
+| `scripts/forecast_curves.py` | the forecasts of finished runs, and of other models from arrays, beside the truth on test windows that a rule picks |
+| `scripts/record_run.py` | runs the official code of another model unchanged and writes its test errors by window and variable, and its forecasts |
+| `scripts/measured_sensors.py` | the test errors on the measured and on the filled-in sensors of PEMS, of finished runs and of the models recorded by `record_run.py` |
 | `scripts/robustness_check.py` | finished runs on perturbed look-back windows (noise, missing values, outages, delays) |
 | `scripts/band_change.py` | the change of the MSE that a run's corrections make, over the frequency bins of the horizon |
 | `scripts/efficiency.py` | parameters, the time of a training step and of inference, peak GPU memory; `--n_vars` for the scaling |
