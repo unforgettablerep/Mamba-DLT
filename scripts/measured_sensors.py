@@ -5,8 +5,8 @@
 
 At every step of the test split, some sensors of the PEMS files have the value of one week before (21 of 358 on PEMS03, 27
 of 307 on PEMS04, 177 of 883 on PEMS07, 34 of 170 on PEMS08): they were filled in, not measured. A weekly cycle forecasts
-them almost without error, a daily one does not, so a lead over other models on PEMS may come from them. This script
-splits the test errors.
+most of them, those that repeat over the whole file, without error, and a daily one does not, so a lead over other models
+on PEMS may come from them. This script splits the test errors.
 
 Rebuilds the finished runs with the labels --des, all seeds, from their last result rows and their best checkpoints
 (src/exp/finished.py) and forecasts every test window; the MSE of all sensors must be that of the result row. --others is a

@@ -340,15 +340,20 @@ of the 170 of PEMS08, 22 of the 307 of PEMS04 and 4 of the 358 of PEMS03 have th
 file. Over a part of the file there are more: at every step of the test split, 177, 34, 27 and 21 sensors have the value
 of one week before (`scripts/measured_sensors.py` counts these), and in the training split, 166, 29, 22 and 17 keep less
 than 2% of their standard deviation without the weekly cycle (`scripts/neighbour_check.py` counts these). They say nothing
-about the traffic of the moment, but they matter twice:
+about the traffic of the moment, but they matter in three ways:
 
 - **For the comparison with other models.** The shrunk weekly cycle forecasts those that repeat over the whole file
   without any error. Without a weekly cycle, this is hard: 24 steps ahead, the closed form with a daily cycle has an MSE
-  of 0.03 to 0.04 on them, and iTransformer, trained on a CPU with the options of its official script, 0.036 on PEMS08.
-  So the leads of CloCo on PEMS04, PEMS07 and PEMS08, 2.5% to 5.9% below the lowest published MSE, may come from these
-  sensors, partly or altogether. The errors on the measured sensors, of CloCo and of GTR, would show it: the first
-  experiment of [What can still run](#what-can-still-run). What the other series contribute does not depend on these
-  sensors: the control has the same cycle.
+  of 0.03 to 0.04 on them, and iTransformer, trained on a CPU ([Real forecasts](#real-forecasts)), 0.025 on
+  PEMS08, which spread over all sensors is 4% of the MSE of CloCo. So the leads of CloCo on PEMS04, PEMS07 and
+  PEMS08, 2.5% to 5.9% below the lowest published MSE, may come from these sensors, partly or altogether. The errors on
+  the measured sensors, of CloCo and of GTR, would show it: the first experiment of
+  [What can still run](#what-can-still-run).
+- **For what the other series contribute.** On the sensors that repeat over the whole file, CloCo and the control are both
+  without error. But 8 more sensors of PEMS08 were filled in from some day on, the whole test split included, and there
+  the other series help more than elsewhere: in runs on a CPU (seed 2021), these 8 of 170 sensors bring 43% of the gain
+  over the control 24 steps ahead and 21% of it 96 steps ahead. On the measured sensors CloCo is 1.1% and 6.1% better
+  than the control, against 1.8% and 7.1% on all. The same experiment gives these numbers for all PEMS runs.
 - **For the neighbours.** The shrunk cycle leaves a small remainder of them that is free of noise, and normalised it
   correlates with many windows: they are 61% of the neighbours of the other sensors on PEMS08, 3% on PEMS07, 2% on PEMS04
   and 1% on PEMS03. In a closed-form check like the one above, scored on the measured sensors, leaving them out lowers the
@@ -469,10 +474,11 @@ git fetch origin main && git checkout FETCH_HEAD -- scripts
 
 **1. The errors on the measured sensors of PEMS, of CloCo and of GTR.** The leads of CloCo on PEMS04, PEMS07 and PEMS08
 may come from sensors that were filled in, not measured ([What the runs decided](#what-the-runs-decided), at its end);
-this experiment shows whether CloCo also leads on the measured ones. Of the models in the paper's Table 1, GTR has the
-lowest published MSE on PEMS03, PEMS04 and PEMS07. Its official code trains and tests as it is, and
-`scripts/record_run.py` only writes its test errors by sensor to a file (16 trainings, whose time has not been measured).
-The commands expect both clones side by side and the PEMS files under `Mamba-DLT/data/PEMS/`:
+this experiment shows whether CloCo also leads on the measured ones, and what it gains there over the control
+`self_only`. Of the models in the paper's Table 1, GTR has the lowest published MSE on PEMS03, PEMS04 and PEMS07. Its
+official code trains and tests as it is, and `scripts/record_run.py` only writes its test errors by sensor to a file (16
+trainings, whose time has not been measured). The commands expect both clones side by side and the PEMS files under
+`Mamba-DLT/data/PEMS/`:
 
 ```bash
 cd .. && git clone https://github.com/macovaseas/GTR && cd GTR
@@ -515,6 +521,12 @@ other models, in `checkpoints/official/`, are large and stay on the machine.
   slightly slower card than the RTX 4090 that timed CloCo. Timed again on the RTX 4090, they would make the times
   comparable; the framework has the scripts ([Efficiency](#efficiency)).
 - **A look-back of 336 steps on every dataset,** where the sensitivity shows 3.7% on validation at 96 steps.
+- **A weekly cycle shrunk by frequency.** The PEMS files have 5 to 8 training weeks only, so the noise of the weekly means
+  is in every forecast: it makes the curves of the paper's Figure 3 jagged. A check of the closed form alone on the
+  validation data shrank every one of 12 bands of frequencies by its own split-half share, instead of the whole deviation
+  by one. The validation MSE falls by 1.4% to 6.3% on the four PEMS sets (24 and 96 steps ahead), changes by at most 0.4%
+  on eight others (96 and 336 steps, Traffic 96 only) and rises by 0.5% and 1.4% on Weather. No model was trained with
+  it. It would change the method, and every run would have to be made again.
 - **A dataset that no decision has seen.** The test periods used so far are development data.
 
 **What does not have to run again:**
@@ -672,10 +684,10 @@ seeds, and that of the changes against the configuration with the same seed. A s
 
 `scripts/forecast_curves.py` writes the curves of the paper's figure of real forecasts: the truth, the forecasts of the
 model and of the control `self_only`, and those of other models from arrays, on test windows that a rule picks and not
-the eye. It orders all pairs of a test window and a variable by the gain of the model, the MSE of the control minus its
-own, and takes the pairs at two quantiles (`--quantiles`, default 0.99 and 0.01) and the one on which the MSE of every
-model is nearest to its average. It needs the checkpoints of both runs and prints the test errors beside those of the
-result rows:
+the eye. It orders all pairs of a test window and a measured variable by the gain of the model, the MSE of the control
+minus its own, and takes the pairs at two quantiles (`--quantiles`, default 0.99 and 0.01) and the one on which the MSE
+of every model is nearest to its average. Variables that were filled in over the test split are left out. It needs the
+checkpoints of both runs and prints the test errors beside those of the result rows:
 
 ```bash
 python scripts/forecast_curves.py --dataset PEMS04 --pred_len 24 --out results/v6/curves.tsv
@@ -684,6 +696,21 @@ python scripts/forecast_curves.py --dataset PEMS04 --pred_len 24 --other GTR=FIL
 
 `FILE.npy` holds the standardised forecasts `[windows, H, C]` of all test windows in their order: those of an official
 implementation through `scripts/record_run.py --forecasts 24`, or those of the paperlib framework with `--save_preds`.
+
+So far the figure of the paper does not come from the runs of the tables, whose checkpoints are not in this repository,
+but from three runs on a CPU with seed 2021, on PEMS08, 24 steps ahead:
+
+| Model | Test MSE / MAE | For comparison |
+| --- | --- | --- |
+| CloCo | 0.0858 / 0.1743 | 0.0852 / 0.1728 (GPU, the same seed) |
+| `self_only` | 0.0874 / 0.1779 | 0.0879 / 0.1780 (GPU, the same seed) |
+| iTransformer | 0.1234 / 0.2276 | 0.115 / 0.219 (its paper) |
+
+iTransformer was trained in the paperlib framework with the options of its official script, except for the learning
+rate: with the 1e-4 of the script, which is halved after every epoch, the validation MSE stops at 0.158, with 5e-4 at
+0.138, and the figure has the run with the lower one. For CloCo, the attention was computed through dense products,
+which is faster on a CPU and equal up to rounding. The figure has 24 steps and not 96 because iTransformer does not
+reach its published error on PEMS08 there: 0.470 on the CPU and 0.484 in the records of the framework, against 0.221.
 
 ## Normalisation
 

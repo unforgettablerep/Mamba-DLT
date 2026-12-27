@@ -10,13 +10,15 @@ that reads no other series (--control). Both are rebuilt from their last result 
 writes it from an official implementation. Its test split may begin earlier than ours (that of GTR does on PEMS, by the
 look-back): both end with the file, so of more windows the last ones count.
 
-No window is picked by eye. Every pair of a test window and a variable has a gain, the MSE of the control minus that of the
-model; the pairs are ordered by it, and the one at each of --quantiles is taken: by default 0.99, where reading other
-series helped, and 0.01, where it hurt as clearly. One more pair is the average case: the one on which the MSE of every
-model is nearest to its average over the test split (the least sum of squared log ratios). Prints the test errors of every
-model, which must be those of the result rows, and the MSE of every model on the chosen pairs. With --out, writes the
-curves to that tab-separated file: a row per pair and step (lead 1 to H: the horizon; 0 and below: the look-back) with the
-true value and the forecasts in the unit of the data file; pick is the quantile, or average.
+No window is picked by eye. Every pair of a test window and a measured variable has a gain, the MSE of the control minus
+that of the model; the pairs are ordered by it, and the one at each of --quantiles is taken: by default 0.99, where reading
+other series helped, and 0.01, where it hurt as clearly. One more pair is the average case: the one on which the MSE of
+every model is nearest to its average over these pairs (the least sum of squared log ratios). Left out are the variables
+that have the value of one week before at every step of the test split: they were filled in, not measured (PEMS;
+scripts/measured_sensors.py). Prints the test errors of every model, which must be those of the result rows, and the MSE
+of every model on the chosen pairs. With --out, writes the curves to that tab-separated file: a row per pair and step
+(lead 1 to H: the horizon; 0 and below: the look-back) with the true value and the forecasts in the unit of the data file;
+pick is the quantile, or average.
 """
 import argparse
 import os
@@ -29,9 +31,11 @@ from sklearn.preprocessing import StandardScaler
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from src.data_provider.data_loader import DATASETS, data_file, make_loader, read_values, split_spans  # noqa: E402
+from src.data_provider.data_loader import DATASETS, cycle_steps, data_file, make_loader, read_values, split_spans  # noqa: E402
 from src.exp.finished import checkpoint_path, finished, load_run, run_args  # noqa: E402
 from src.utils.results import LABEL, same_run  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from measured_sensors import filled_sensors  # noqa: E402
 
 RESULTS = os.path.join(ROOT, "results", LABEL)
 
@@ -106,19 +110,23 @@ def main():
         outs[name] = out = out[-ours[0]:]
         print("{} {} {}: test MSE {:.5f}, MAE {:.5f}".format(name, *setting, *(float(e.mean()) for e in pair_errors(out, series, args.seq_len))))
 
-    errors = {name: pair_errors(out, series, args.seq_len)[0] for name, out in outs.items()}
+    values = read_values(data_file(opts.dataset, args.data_dir))
+    spans = split_spans(DATASETS[opts.dataset][1], len(values), args.seq_len)
+    measured = np.flatnonzero(~filled_sensors(values, spans[2][0], cycle_steps(opts.dataset)))
+    errors = {name: pair_errors(out, series, args.seq_len)[0][:, measured] for name, out in outs.items()}
     gain = errors[opts.control] - errors[opts.des]
-    pairs = picks(errors, gain, opts.quantiles)
-    print("{} pairs of a window and a variable; {} has the lower MSE on {:.1f}% of them".format(gain.size, opts.des, 100 * (gain > 0).mean()))
-    for name, (i, c) in pairs.items():
-        print("{}: window {}, variable {}: gain {:+.4f}; MSE {}".format(name, i, c, gain[i, c], ", ".join("{} {:.4f}".format(n, e[i, c]) for n, e in errors.items())))
+    pairs = {name: (i, c, int(measured[c])) for name, (i, c) in picks(errors, gain, opts.quantiles).items()}
+    print("{} pairs of a window and one of {} measured variables (of {}); {} has the lower MSE on {:.1f}% of them; mean MSE {}".format(
+        gain.size, len(measured), values.shape[1], opts.des, 100 * (gain > 0).mean(), ", ".join("{} {:.4f}".format(n, e.mean()) for n, e in errors.items())))
+    for name, (i, c, variable) in pairs.items():
+        print("{}: window {}, variable {}: gain {:+.4f}; MSE {}".format(
+            name, i, variable, gain[i, c], ", ".join("{} {:.4f}".format(n, e[i, c]) for n, e in errors.items())))
     if opts.out:
-        values = read_values(data_file(opts.dataset, args.data_dir))
-        scale = StandardScaler().fit(values[:split_spans(DATASETS[opts.dataset][1], len(values), args.seq_len)[0][1]])
+        scale = StandardScaler().fit(values[:spans[0][1]])
         os.makedirs(os.path.dirname(os.path.abspath(opts.out)), exist_ok=True)
         with open(opts.out, "w") as f:
             f.write("\t".join(["dataset", "pred_len", "pick", "window", "variable", "lead", "true"] + list(outs)) + "\n")
-            for name, (i, c) in pairs.items():
+            for name, (i, _, c) in pairs.items():
                 for lead in range(1 - args.seq_len, opts.pred_len + 1):
                     cells = [series[i + args.seq_len + lead - 1, c]] + [out[i, lead - 1, c] if lead > 0 else None for out in outs.values()]
                     cells = ["" if v is None else "{:.6g}".format(v * scale.scale_[c] + scale.mean_[c]) for v in cells]
