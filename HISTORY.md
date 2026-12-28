@@ -552,11 +552,10 @@ perturbation and its level, not by the label, so every label is scored on the sa
   and the step, the mean over 100 steps after 20), the time of the forward pass of a test batch (synchronised, the
   first 5 test batches left out, as the framework does), the peak GPU memory in training and in inference, and the test
   MSE. The framework's records of Autoformer, DLinear, Flowformer, Informer, iTransformer, MMPD, PatchTST, S-Mamba,
-  SimpleTM, TimeMixer and Transformer (`output/efficiency/results_by_dataset/` in `main.zip`) were timed on an RTX 4090
-  D, on ETTm1, Weather and ECL; the GPU runs of this repository are on an RTX 4090, which has 128 streaming
-  multiprocessors to the 4090 D's 114. On another GPU, time them again with the framework (from its root, `bash
-  scripts/efficiency/legacy/Exp4_ETTm1.sh`, and `Exp3_Weather.sh`, `Exp2_ECL.sh` and `Exp1_PEMS08.sh`, which append to
-  that folder), and pass the folder with `--baselines`.
+  SimpleTM, TimeMixer and Transformer (`output/efficiency/results_by_dataset/` in `main.zip`), on ETTm1, Weather and ECL,
+  are from an RTX 4090 too, like the GPU runs of this repository. On another GPU, time them again with the framework
+  (from its root, `bash scripts/efficiency/legacy/Exp4_ETTm1.sh`, and `Exp3_Weather.sh`, `Exp2_ECL.sh` and
+  `Exp1_PEMS08.sh`, which append to that folder), and pass the folder with `--baselines`.
 - **The cost by the number of variables**: at batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first
   100, 200 and 400 variables (`--n_vars`) and with all of them (883 and 862), for DLTNet and three variants: `global`
   (`--dn_global 1`: every mixer block also attends to all variables, as iTransformer does), `dense` (`--dlt_neighbours
@@ -565,8 +564,8 @@ perturbation and its level, not by the label, so every label is scored on the sa
   variables; a setting that runs out of memory gets the status `oom`.
 
 **Results** (`efficiency.tsv` in `results.zip`, RTX 4090). In the protocol of the framework a training step of DLTNet
-takes 10.7 ms on ETTm1 96, 8.6 on Weather 96, 19.0 on ECL 336 and 12.8 on PEMS08 12. The baselines have not been timed on
-this card yet. By the number of variables of PEMS07, a training step of 32 windows (Traffic is alike):
+takes 10.7 ms on ETTm1 96, 8.6 on Weather 96, 19.0 on ECL 336 and 12.8 on PEMS08 12. By the number of variables of PEMS07,
+a training step of 32 windows (Traffic is alike):
 
 | `C` | DLTNet | `global` | `dense` | `ci` |
 | ---: | ---: | ---: | ---: | ---: |

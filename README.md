@@ -476,31 +476,15 @@ The experiments without a variant (`python scripts/experiment_tables.py <name>`)
 
 The paper is complete without these runs. The three experiments that this list had before are done and in the paper: the
 errors on the measured sensors of PEMS (`measured.tsv`), the curves of Figure 3 (`curves.tsv`) and the MAE without the
-lead-time shrinkage (`kappa_mae.tsv`). Three more would improve it a little. They need the machine with the RTX 4090.
-The model has not changed since the runs, only `scripts/` has; this line fetches that folder and leaves the rest of the
-clone as it is:
+lead-time shrinkage (`kappa_mae.tsv`). Two more would improve it a little. They need the machine with the RTX 4090. The
+model has not changed since the runs, only `scripts/` has; this line fetches that folder and leaves the rest of the clone
+as it is:
 
 ```bash
 git fetch origin main && git checkout FETCH_HEAD -- scripts
 ```
 
-**1. The four baselines of the paper's cost table on the same card as CloCo.** Every time and memory in that table was
-measured on a GPU, but CloCo ran on an RTX 4090 and the baselines on an RTX 4090 D, which is slightly slower. From the
-root of the paperlib framework (the project in `main.zip`), in its environment, with nothing else running on the GPU:
-
-```bash
-for e in Exp4_ETTm1 Exp3_Weather Exp2_ECL; do
-  sed '/^# DLinear/,$d' scripts/efficiency/legacy/$e.sh > scripts/efficiency/legacy/four_$e.sh
-  bash scripts/efficiency/legacy/four_$e.sh
-done
-```
-
-The loop cuts the framework's scripts after their first four models, TimeMixer, PatchTST, iTransformer and S-Mamba. The 12
-runs took about an hour on the RTX 4090 D, by the times in the old records. Each one appends a record to
-`output/efficiency/results_by_dataset/{ETTm1,Weather,ECL}.jsonl`: upload these three files. We tried the loop here with
-`PYTHON_BIN=echo`, which prints the 12 commands, but have not trained with it.
-
-**2. The closed-form forecaster alone on the GPU.** It has no training and no random numbers, and the paper's errors of it
+**1. The closed-form forecaster alone on the GPU.** It has no training and no random numbers, and the paper's errors of it
 come from `scripts/cycle_check.py` without a GPU. The same errors from the checkpoints on the GPU, where infinite
 shrinkage leaves nothing of the corrections:
 
@@ -508,7 +492,7 @@ shrinkage leaves nothing of the corrections:
 python scripts/shrink_check.py --file results/v6/main.tsv --des v6 --kappa inf --out results/v6/closed_form.tsv --device cuda
 ```
 
-**3. OLinear on the measured sensors of PEMS08,** the one published model that is close to CloCo there. Its official code
+**2. OLinear on the measured sensors of PEMS08,** the one published model that is close to CloCo there. Its official code
 needs a pandas before 3.0 and the matrix files of its data download (its README has the links), all of them and
 `PEMS08.npz` in `dataset/PEMS/`. The commands have not been tried here:
 
@@ -675,12 +659,11 @@ level, not by the label, so every label is scored on the same perturbed windows.
   and the step, the mean over 100 steps after 20), the time of the forward pass of a test batch (synchronised, the
   first 5 test batches left out, as the framework does), the peak GPU memory in training and in inference, and the test
   MSE. The framework's records of Autoformer, DLinear, Flowformer, Informer, iTransformer, MMPD, PatchTST, S-Mamba,
-  SimpleTM, TimeMixer and Transformer (`output/efficiency/results_by_dataset/` in `main.zip`) were timed on an RTX 4090
-  D, on ETTm1, Weather and ECL; the GPU runs of this repository are on an RTX 4090, which has 128 streaming
-  multiprocessors to the 4090 D's 114. On another GPU, time them again with the framework (from its root, `bash
+  SimpleTM, TimeMixer and Transformer (`output/efficiency/results_by_dataset/` in `main.zip`), on ETTm1, Weather and ECL,
+  are from an RTX 4090 too, like the GPU runs of this repository (as their authors say: the documents of the framework
+  name an RTX 4090 D, the records no card). On another GPU, time them again with the framework (from its root, `bash
   scripts/efficiency/legacy/Exp4_ETTm1.sh`, and `Exp3_Weather.sh`, `Exp2_ECL.sh` and `Exp1_PEMS08.sh`, which append to
-  that folder), and pass the folder with `--baselines`. [What can still run](#what-can-still-run) has the command for the
-  four baselines of the paper only.
+  that folder), and pass the folder with `--baselines`.
 - **The cost by the number of variables**: at batch 32 and horizon 96, timing only, PEMS07 and Traffic with their first
   100, 200 and 400 variables (`--n_vars`) and with all of them (883 and 862), for CloCo (`default`) and three variants:
   `global` (`--dn_global 1`: every mixer block also attends to all variables, as iTransformer does), `dense`
