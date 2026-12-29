@@ -12,14 +12,14 @@ The training loss also compares the errors of every variable with those of its n
 zero, so training starts from the closed-form forecaster, and at long lead times they are shrunk toward it, the more the
 fewer horizons the training split holds.
 
-**Status (28 December 2026).** This version is without the lags between the variables, in which the ablation of the last
+**Status (29 December 2026).** This version is without the lags between the variables, in which the ablation of the last
 one found no gain ([Why the lags were removed](#why-the-lags-were-removed)). Its GPU runs are done, the repeats with two
 more seeds and the comparison with GTR on the measured sensors of PEMS included: the [results](#results) and [what the
-runs decided](#what-the-runs-decided). The paper needs no further run ([What can still run](#what-can-still-run)). The
-model needs both its closed form and its corrections. On the datasets with at least 21 variables, reading other variables
-lowers the MSE by about 3%, a third of what removing the whole neighbour mixer suggests, and which variables are read
-hardly matters. The results of the versions with the lags are in [HISTORY.md](HISTORY.md), and their last code is commit
-`a568238`.
+runs decided](#what-the-runs-decided). The paper needs no further training, only the curves of its Figure 3 from the
+finished checkpoints ([What can still run](#what-can-still-run)). The model needs both its closed form and its
+corrections. On the datasets with at least 21 variables, reading other variables lowers the MSE by about 3%, a third of
+what removing the whole neighbour mixer suggests, and which variables are read hardly matters. The results of the
+versions with the lags are in [HISTORY.md](HISTORY.md), and their last code is commit `a568238`.
 
 This repository holds the model and its full training pipeline on the standard benchmarks: ETT, Weather, ECL, Traffic,
 Exchange, Solar and PEMS. Its name comes from the project that the model started from, a Mamba model with a lead-lag
@@ -240,11 +240,12 @@ and 4.1% on test. On Solar it is level with `v4` on validation (+0.3%) and 4.4% 
 **Against the published results.** `python scripts/compare_latest.py` sets the test results beside those reported for
 the latest models (seed 2021, look-back 96, the mean over the horizons). With three seeds, CloCo has the lowest MSE of
 the models of the paper's Table 1 on six of the 13 datasets (ETTm1, ECL, Exchange, PEMS04, PEMS07, PEMS08) and the
-lowest MAE on four. The MSE is the lowest with every single seed on all of them but Exchange, where the lead (0.5%) is
-within the spread over the seeds. CloCo is 10% to 13% above the lowest MSE on PEMS03, Weather, ETTh2 and Solar, and 6%
-on Traffic. The script's list is longer (`--all`): there Fredformer is lower on Exchange (0.333) and PhaseOT on ETTm1
-(0.357), which leaves four. [Against the latest models](HISTORY.md#against-the-latest-models) has that table for `v4`,
-with the sources and what the comparison can and cannot say.
+lowest MAE on five (Exchange and PEMS). The MSE is the lowest with every single seed on all of them but Exchange, where
+the lead (0.5%) is within the spread over the seeds. The script's list is longer, and longest with `--all`: there
+Fredformer is lower on Exchange (0.333) and PhaseOT on ETTm1 (0.357), which leaves four by the MSE, and GTR has the
+lower MAE on PEMS03 (0.189 against 0.198). In the whole list, CloCo is 10% to 13% above the lowest MSE on PEMS03,
+Weather, ETTh2 and Solar, and 6% on Traffic. [Against the latest models](HISTORY.md#against-the-latest-models) has that
+table for `v4`, with the sources and what the comparison can and cannot say.
 
 ## Why the lags were removed
 
@@ -474,17 +475,23 @@ The experiments without a variant (`python scripts/experiment_tables.py <name>`)
 
 ### What can still run
 
-The paper is complete without these runs. The three experiments that this list had before are done and in the paper: the
-errors on the measured sensors of PEMS (`measured.tsv`), the curves of Figure 3 (`curves.tsv`) and the MAE without the
-lead-time shrinkage (`kappa_mae.tsv`). Two more would improve it a little. They need the machine with the RTX 4090. The
-model has not changed since the runs, only `scripts/` has; this line fetches that folder and leaves the rest of the clone
-as it is:
+No training is missing. One file is: the curves of the paper's new Figure 3 from the checkpoints of its tables. Two more
+runs would improve the paper a little. They need the machine with the RTX 4090. The model has not changed since the runs,
+only `scripts/` has; this line fetches that folder and leaves the rest of the clone as it is:
 
 ```bash
 git fetch origin main && git checkout FETCH_HEAD -- scripts
 ```
 
-**1. The closed-form forecaster alone on the GPU.** It has no training and no random numbers, and the paper's errors of it
+**1. The curves of Figure 3,** 96 steps ahead from 96 on ECL, Weather and PEMS08. The figure shows runs on a CPU until
+this file replaces them ([Real forecasts](#real-forecasts)). It needs the checkpoints of the runs `v6`, seed 2021, and a
+few minutes:
+
+```bash
+python scripts/forecast_curves.py --device cuda --dataset ECL Weather PEMS08 --pred_len 96 --control none --scale standardised --out results/v6/curves_96.tsv
+```
+
+**2. The closed-form forecaster alone on the GPU.** It has no training and no random numbers, and the paper's errors of it
 come from `scripts/cycle_check.py` without a GPU. The same errors from the checkpoints on the GPU, where infinite
 shrinkage leaves nothing of the corrections:
 
@@ -492,15 +499,18 @@ shrinkage leaves nothing of the corrections:
 python scripts/shrink_check.py --file results/v6/main.tsv --des v6 --kappa inf --out results/v6/closed_form.tsv --device cuda
 ```
 
-**2. OLinear on the measured sensors of PEMS08,** the one published model that is close to CloCo there. Its official code
-needs a pandas before 3.0 and the matrix files of its data download (its README has the links), all of them and
-`PEMS08.npz` in `dataset/PEMS/`. The commands have not been tried here:
+**3. OLinear on the measured sensors of PEMS,** the closest baseline there in the paper's Table 1. The paper names the
+filled-in sensors as a limitation of that comparison, which this would settle. The official code needs a pandas before 3.0
+and the matrix files of its data download (its README has the links), all of them and the `PEMS0*.npz` in `dataset/PEMS/`.
+The commands have not been tried here:
 
 ```bash
 cd .. && git clone https://github.com/jackyue1994/OLinear && cd OLinear        # then fill dataset/PEMS/
-sed 's#-u run.py#-u ../Mamba-DLT/scripts/record_run.py --name OLinear --out ../Mamba-DLT/checkpoints/official run.py#' scripts/OLinear/PEMS08_orthoLinear.sh | bash
+for d in 04 07 08 03; do
+  sed 's#-u run.py#-u ../Mamba-DLT/scripts/record_run.py --name OLinear --out ../Mamba-DLT/checkpoints/official run.py#' scripts/OLinear/PEMS${d}_orthoLinear.sh | bash
+done
 cd ../Mamba-DLT
-python scripts/measured_sensors.py --device cuda --dataset PEMS08 --others checkpoints/official --out results/v6/measured_PEMS08.tsv
+python scripts/measured_sensors.py --device cuda --others checkpoints/official --out results/v6/measured_others.tsv
 ```
 
 GTR was recorded in the same way, for all four PEMS sets:
@@ -518,15 +528,15 @@ python scripts/forecast_curves.py --device cuda --dataset PEMS04 --pred_len 24 -
 
 **Useful, not necessary:**
 
-- **More seeds for the other variants** of the paper's Table 3, which have one: 52 runs, about 2.7 hours on an RTX 4090,
+- **More seeds for the other variants** of the paper's Table 2, which have one: 52 runs, about 2.7 hours on an RTX 4090,
   per variant and seed, for example `python scripts/experiments.py seeds --labels no_closed_form --gpus 0`.
 - **A look-back of 336 steps on every dataset,** where the sensitivity shows 3.7% on validation at 96 steps.
 - **A weekly cycle shrunk by frequency.** The PEMS files have 5 to 8 training weeks only, so the noise of the weekly means
-  is in every forecast: it makes the curves of the paper's Figure 3 jagged. A check of the closed form alone on the
-  validation data shrank every one of 12 bands of frequencies by its own split-half share, instead of the whole deviation
-  by one. The validation MSE falls by 1.4% to 6.3% on the four PEMS sets (24 and 96 steps ahead), changes by at most 0.4%
-  on eight others (96 and 336 steps, Traffic 96 only) and rises by 0.5% and 1.4% on Weather. No model was trained with
-  it. It would change the method, and every run would have to be made again.
+  is in every forecast: it makes the curves jagged. A check of the closed form alone on the validation data shrank every
+  one of 12 bands of frequencies by its own split-half share, instead of the whole deviation by one. The validation MSE
+  falls by 1.4% to 6.3% on the four PEMS sets (24 and 96 steps ahead), changes by at most 0.4% on eight others (96 and 336
+  steps, Traffic 96 only) and rises by 0.5% and 1.4% on Weather. No model was trained with it. It would change the method,
+  and every run would have to be made again.
 - **A dataset that no decision has seen.** The test periods used so far are development data.
 
 **What does not have to run again:**
@@ -534,8 +544,8 @@ python scripts/forecast_curves.py --device cuda --dataset PEMS04 --pred_len 24 -
 - **The main results, the 15 variants, the sensitivity, the efficiency, the robustness, `kappa`, the attention and the
   lead times:** complete, seed 2021.
 - **The seeds 2022 and 2023** of `v6`, `no_neighbours`, `self_only` and `random_neighbours`: complete.
-- **GTR on PEMS,** the errors on the measured sensors, the curves of the paper's Figure 3 and the MAE without the lead-time
-  shrinkage: complete.
+- **GTR on PEMS,** the errors on the measured sensors (`measured.tsv`), the curves on PEMS04 (`curves.tsv`) and the MAE
+  without the lead-time shrinkage (`kappa_mae.tsv`): complete. The paper has no GTR any more since its version 0.17.
 - **The study of the lags** (`abl_f`, `abl_g`, `abl_h`, `abl_p`, `abl_q`, `abl_r` and the error by lead time of the
   versions with them) is complete: it is the reason for the change.
 - **What does not depend on a trained model:** the errors of the closed-form forecaster alone under each cycle (`python
@@ -684,22 +694,24 @@ seeds, and that of the changes against the configuration with the same seed. A s
 
 ### Real forecasts
 
-`scripts/forecast_curves.py` writes the curves of the paper's figure of real forecasts: the truth, the forecasts of the
-model and of the control `self_only`, and those of other models from arrays, on test windows that a rule picks and not
-the eye. It orders all pairs of a test window and a measured variable by the gain of the model, the MSE of the control
-minus its own, and takes the pairs at two quantiles (`--quantiles`, default 0.99 and 0.01) and the one on which the MSE
-of every model is nearest to its average. Variables that were filled in over the test split are left out. It needs the
-checkpoints of both runs and prints the test errors beside those of the result rows:
+`scripts/forecast_curves.py` writes the curves of finished runs beside the truth, on test windows that a rule picks and
+not the eye. It needs their checkpoints and prints the test errors beside those of the result rows. The first line is that
+of the paper's Figure 3 (since its version 0.17), the last 96 steps and the 96 forecast ones on three datasets:
 
 ```bash
+python scripts/forecast_curves.py --dataset ECL Weather PEMS08 --pred_len 96 --control none --scale standardised --out results/v6/curves_96.tsv
 python scripts/forecast_curves.py --dataset PEMS04 --pred_len 24 --out results/v6/curves.tsv
 python scripts/forecast_curves.py --dataset PEMS04 --pred_len 24 --other GTR=FILE.npy --out results/v6/curves.tsv
 ```
 
-`FILE.npy` holds the standardised forecasts `[windows, H, C]` of all test windows in their order: those of an official
+With `--control none` it takes the pair of a test window and a variable with the median MSE of the model. Otherwise it puts
+the forecasts of the control `self_only` beside those of the model, orders the pairs by the gain of the model, the MSE of
+the control minus its own, and takes those at two quantiles (`--quantiles`, default 0.99 and 0.01). Either way it adds the
+pair on which the MSE of every model is nearest to its average. Variables that were filled in over the test split are left
+out. `FILE.npy` holds the standardised forecasts `[windows, H, C]` of all test windows in their order: those of an official
 implementation through `scripts/record_run.py --forecasts 24`, or those of the paperlib framework with `--save_preds`.
 
-The figure of the paper shows the runs of the tables with seed 2021 and GTR, trained with its official code (seed 2024),
+Version 0.16 of the paper showed the runs of the tables with seed 2021 and GTR, trained with its official code (seed 2024),
 on PEMS04, 24 steps (2 hours) ahead (`results/v6/curves.tsv`, 28 December 2026):
 
 | Model | Test MSE / MAE | on the measured sensors |
@@ -709,8 +721,7 @@ on PEMS04, 24 steps (2 hours) ahead (`results/v6/curves.tsv`, 28 December 2026):
 | GTR | 0.0750 / 0.1774 | 0.0817 / 0.1893 |
 
 The curves of CloCo and of the control nearly coincide: 91% to 98% of the squared difference between them, by window, is
-a shift of the whole forecast. Both are jagged, since the weekly cycle of a sensor is a mean over five training weeks. An
-earlier version of the figure showed runs on a CPU, on PEMS08 with iTransformer.
+a shift of the whole forecast. Both are jagged, since the weekly cycle of a sensor is a mean over five training weeks.
 
 ## Normalisation
 
@@ -946,7 +957,7 @@ loss = forecast_loss(y, target, 0.8) + 0.5 * pair_loss(y, target, model.idx)
 | `results_gpu_v4.tsv` | GPU runs of the last configuration with the lags (`v4`; on Weather its last rows are those of `clock`), the daily cycle (`day`), all variables (`global`) and Weather under the data rules (`sentinel`: the first, `clock`: both); of a setting the last row counts |
 | `results_gpu_v5.tsv` | GPU runs of the other variants of its ablation (`abl_<letter>`), 52 settings each; of a setting the last row counts |
 | `v6.zip` | the runs of this version (`v6/`, 27 December 2026), complete: seed 2021, and `seeds.tsv` with the seeds 2022 and 2023 |
-| `results.zip` | all results as of 28 December 2026: in `results/v6/`, the files of `v6.zip` and three new ones, `measured.tsv` (the errors on the measured sensors of PEMS, with GTR), `curves.tsv` (the real forecasts) and `kappa_mae.tsv`; in `results/v6_2022_2023/`, a part of `seeds.tsv`; in `results/`, the results of the versions with the lags: the curve of `kappa`, the attention, the error by lead time, the sensitivity, the robustness and the efficiency (23 December 2026) |
+| `results.zip` | all results as of 28 December 2026: in `results/v6/`, the files of `v6.zip` and three new ones, `measured.tsv` (the errors on the measured sensors of PEMS, with GTR), `curves.tsv` (real forecasts on PEMS04, 24 steps ahead) and `kappa_mae.tsv`; in `results/v6_2022_2023/`, a part of `seeds.tsv`; in `results/`, the results of the versions with the lags: the curve of `kappa`, the attention, the error by lead time, the sensitivity, the robustness and the efficiency (23 December 2026) |
 | `results/results.tsv` | CPU runs of the first version |
 
 ## Notes
